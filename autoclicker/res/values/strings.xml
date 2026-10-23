@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Автокликер</string>
+    <string name="service_description">Находит на экране кнопки «Повторить» и «Отправить» и нажимает их. «Повторить» — не чаще одного раза в 20 секунд. Останавливается при блокировке экрана.</string>
+</resources>
