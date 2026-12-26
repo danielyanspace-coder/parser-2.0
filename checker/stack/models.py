@@ -24,3 +24,14 @@ ledger=Table('ledger',metadata,Column('id',BigInteger,primary_key=True,autoincre
 outbox=Table('outbox',metadata,Column('id',BigInteger,primary_key=True,autoincrement=True),Column('task_id',ForeignKey('tasks.id'),nullable=False),
     Column('kind',String(16),nullable=False),Column('sent',Boolean,nullable=False,server_default='false'),CheckConstraint("kind IN ('wake','dead')"))
 Index('outbox_pending',outbox.c.sent,outbox.c.id)
+
+# Only the disposable invoice-state test harness uses these tables.
+lab_invoices=Table('lab_invoices',metadata,Column('id',String(36),primary_key=True),Column('account_id',ForeignKey('accounts.id'),nullable=False),
+    Column('request_key',String(64),nullable=False),Column('units',Integer,nullable=False),Column('received',Integer,nullable=False,server_default='0'),
+    Column('state',String(16),nullable=False),Column('created',BigInteger,nullable=False),UniqueConstraint('account_id','request_key'),
+    CheckConstraint("id ~ '^sim-[0-9a-f]{32}$'"),CheckConstraint('units IN (20,40,100)'),CheckConstraint('received BETWEEN 0 AND 100'),
+    CheckConstraint("state IN ('waiting','partial','expired','mismatch','credited')"))
+lab_events=Table('lab_events',metadata,Column('id',String(32),primary_key=True),Column('invoice_id',ForeignKey('lab_invoices.id'),nullable=False),
+    Column('digest',String(64),nullable=False),Column('outcome',String(24),nullable=False),Column('created',BigInteger,nullable=False))
+lab_notices=Table('lab_notices',metadata,Column('invoice_id',ForeignKey('lab_invoices.id'),primary_key=True),Column('kind',String(24),primary_key=True),
+    Column('sent',Boolean,nullable=False,server_default='false'),Column('created',BigInteger,nullable=False),CheckConstraint("kind IN ('credited','discrepancy')"))

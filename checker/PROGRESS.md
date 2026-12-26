@@ -5,3 +5,5 @@
 Добавлен закрытый Telegram QA-интерфейс на Aiogram. Фактические тесты и отклонения: [telegram/TELEGRAM_TEST_REPORT.md](telegram/TELEGRAM_TEST_REPORT.md). Боевой Telegram API не запускался.
 
 Добавлен PostgreSQL/Redis fixture integration lab; 10 интеграционных и 32 прежних теста пройдены, отдельный перезапуск настоящих локальных PostgreSQL/Redis проверен; Compose не запускался. [stack/TEST_REPORT.md](stack/TEST_REPORT.md).
+
+Создан offline invoice-state lab для `checker_test`; 12 новых проверок + 42 прежних пройдены, реальные платежи и webhook-маршруты не добавлены. [Отчёт](stack/invoice_lab/TEST_REPORT.md).

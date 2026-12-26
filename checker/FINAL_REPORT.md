@@ -38,3 +38,7 @@
 ## Дополнение: PostgreSQL/Redis QA-стек
 
 Модуль `stack/` добавляет SQLAlchemy/Alembic/asyncpg, PostgreSQL ledger и очередь, Redis Streams/outbox, отдельный worker, rate limiting/cache, минимальный FastAPI и Compose. Сохраняет фиксированные синтетические сценарии и тестовые кредиты. Реальные локальные серверы проверены; Docker Compose, live bot, публичный production не запускались. См. [stack/README.md](stack/README.md) и [stack/TEST_REPORT.md](stack/TEST_REPORT.md).
+
+## Дополнение: локальная симуляция инвойсов
+
+Добавлены миграция 0002, mock HTTP источник и QA-проверки состояния, подписанных тестовых событий, идемпотентного начисления тестовых единиц, сверки и локальных notices. Код закрыт на одноразовую БД `checker_test`, не подключён к рабочему боту/API. Реальные CryptoBot/Heleket и приём денег не реализованы. [README](stack/invoice_lab/README.md), [TEST_REPORT](stack/invoice_lab/TEST_REPORT.md).

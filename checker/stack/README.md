@@ -45,3 +45,7 @@ Runner creates temporary PostgreSQL 16.2 and Redis 6.2.14 loopback servers, runs
 ## Known limitations
 
 This stack is explicitly constrained to fixture QA, not hardened for public production. There is no real provider, production data migration, true public admin, payment integration, infrastructure monitoring/alerts, TLS/secret rotation/backups, HA, distributed global breaker, long-term outbox cleanup or DLQ replay UI. Compose and live Telegram polling were not exercised. Redis local test restarted with persistence disabled to verify DB-authoritative recovery; Compose AOF behavior was not verified. Global admission and claim locks deliberately limit throughput. Task latency is DB acceptance-to-finish; the load submits 100 synthetic jobs then uses 2 local async workers, not 100 simultaneous calls to an external provider. Pending jobs survive outages through PostgreSQL; final bot message recovery is still via history. No arbitrary payloads accepted.
+
+### Offline invoice-state QA
+
+[invoice_lab/README.md](invoice_lab/README.md) — локальная проверка инвойсоподобных состояний, повторов и сверки на disposable `checker_test`, с MockTransport и тестовыми единицами. Не используется ботом, рабочим API или воркерами; реальные платёжные интеграции отсутствуют.

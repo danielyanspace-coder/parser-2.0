@@ -48,3 +48,7 @@ Telegram/React/PostgreSQL/Redis/ARQ/Docker/Nginx/e2e UI — отсутствуе
 ## Дополнение: интеграционный PostgreSQL/Redis стек
 
 Фактические результаты новой реализации и замеры в [stack/TEST_REPORT.md](stack/TEST_REPORT.md): 10 интеграционных тестов на реальных локальных PostgreSQL/Redis, 32 ранее существующих теста, отдельный успешный probe реального рестарта обоих серверов. Docker Compose не запускался (Docker отсутствует).
+
+## Локальная QA-симуляция инвойсов
+
+[stack/invoice_lab/TEST_REPORT.md](stack/invoice_lab/TEST_REPORT.md): 12 новых проверок mock HTTP + disposable PostgreSQL; ранее существующие 10 PG/Redis и 32 SQLite/Aiogram теста прошли. Реальные CryptoBot/Heleket не реализованы, не запускались (нет ключей). В рабочее приложение новые денежные маршруты не добавлены.
