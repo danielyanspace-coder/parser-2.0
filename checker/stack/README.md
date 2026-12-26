@@ -1,5 +1,7 @@
 # PostgreSQL + Redis fixture integration lab
 
+> **Текущая конфигурация VPS:** см. [инструкцию DEPLOYMENT.md](../DEPLOYMENT.md). `docker-compose.yml` является основным файлом, `compose.yml` — совместимая ссылка. Nginx доступен только на loopback:8443 через SSH-туннель, `/admin-ui/` обслуживается отдельным frontend. Старые описания Compose и результаты тестирования ниже относятся к предыдущей конфигурации; Docker-сборка новой не проверялась.
+
 This is the same closed synthetic QA application, **not a public production service**. PostgreSQL constrains acceptable fixtures to the five built-in IDs; accounts remain test-only, balances are non-monetary. Telegram mode retains the existing maximum of ten explicitly allowlisted testers; no external provider, payments, CAPTCHA, arbitrary data or public API have been added. SQLite version remains for backwards-compatible local demonstrations. No transfer of existing SQLite balances/history is performed.
 
 ## Implementation
@@ -61,3 +63,4 @@ This stack is explicitly constrained to fixture QA, not hardened for public prod
 ### Ограничительные настройки QA и аккаунты
 
 Добавлены блокировка/разблокировка, ограничение размера пакета, maintenance, ограничение running (не более 2), пагинация и аудит. Проверка восстановления disposable DB через pg_dump/pg_restore. 40 backend, 32 core, 2 frontend tests OK, Playwright E2E OK. [Отчёт и ограничения](ACCOUNT_CONTROLS_REPORT.md).
+

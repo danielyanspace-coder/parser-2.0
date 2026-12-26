@@ -1,0 +1,14 @@
+# Context: checker/
+FROM python:3.12-slim AS build
+WORKDIR /build
+COPY stack/requirements.txt .
+RUN python -m venv /opt/venv && /opt/venv/bin/pip install --no-cache-dir -r requirements.txt
+
+FROM python:3.12-slim AS runtime
+ENV PATH="/opt/venv/bin:$PATH" PYTHONUNBUFFERED=1 PYTHONDONTWRITEBYTECODE=1
+WORKDIR /app
+RUN useradd --create-home --uid 10001 fixture
+COPY --from=build /opt/venv /opt/venv
+COPY --chown=fixture:fixture . /app/checker
+USER fixture
+CMD ["python","-m","checker.stack.runtime","bot"]

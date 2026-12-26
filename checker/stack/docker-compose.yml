@@ -1,0 +1,161 @@
+# Closed synthetic fixture QA lab. Never expose on the public Internet.
+name: checker-fixture-lab
+x-env: &env
+  CHECKER_PG_URL: postgresql+asyncpg://fixture:${CHECKER_PG_PASSWORD:?set password}@postgres:5432/fixture
+  CHECKER_REDIS_URL: redis://redis:6379/0
+  CHECKER_MODE: ${CHECKER_MODE:-stub}
+x-app: &app
+  environment: *env
+  restart: unless-stopped
+  stop_grace_period: 30s
+  logging: &logs
+    driver: json-file
+    options: {max-size: "10m", max-file: "3"}
+x-ready: &ready
+  postgres: {condition: service_healthy}
+  redis: {condition: service_healthy}
+  migrate: {condition: service_completed_successfully}
+x-probe: &probe
+  interval: 20s
+  timeout: 12s
+  retries: 3
+  start_period: 40s
+services:
+  postgres:
+    image: postgres:16
+    restart: unless-stopped
+    logging: *logs
+    environment:
+      POSTGRES_DB: fixture
+      POSTGRES_USER: fixture
+      POSTGRES_PASSWORD: ${CHECKER_PG_PASSWORD:?set password}
+    volumes: [pgdata:/var/lib/postgresql/data]
+    healthcheck:
+      test: [CMD-SHELL, 'pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+  redis:
+    image: redis:7-alpine
+    restart: unless-stopped
+    logging: *logs
+    command: [redis-server, --appendonly, 'yes']
+    volumes: [redisdata:/data]
+    healthcheck:
+      test: [CMD-SHELL, 'redis-cli ping | grep -qx PONG']
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 10s
+  migrate:
+    <<: *app
+    build: {context: .., dockerfile: stack/Dockerfile.api}
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_healthy}
+    # One-shot job: exit 0 is the actual readiness gate; never loop migrations.
+    restart: "no"
+    command: [python, -m, alembic, -c, checker/stack/alembic.ini, upgrade, head]
+    healthcheck:
+      <<: *probe
+      test: [CMD, python, -m, checker.stack.deploy_health, migrate]
+  worker:
+    <<: *app
+    build: {context: .., dockerfile: stack/Dockerfile.worker}
+    depends_on: *ready
+    healthcheck:
+      <<: *probe
+      interval: 10s
+      test: [CMD, python, -m, checker.stack.deploy_health, worker]
+  api:
+    <<: *app
+    build: {context: .., dockerfile: stack/Dockerfile.api}
+    environment:
+      <<: *env
+      CHECKER_ADMIN_USERS_JSON: ${CHECKER_ADMIN_USERS_JSON:-}
+      CHECKER_ADMIN_ORIGIN: ${CHECKER_ADMIN_ORIGIN:-https://localhost:8443}
+      CHECKER_ADMIN_INSECURE_LOCAL: "0"
+      CHECKER_AUDIT_FERNET_KEY: ${CHECKER_AUDIT_FERNET_KEY:-}
+    depends_on: *ready
+    healthcheck:
+      <<: *probe
+      test: [CMD, python, -c, "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/health', timeout=8).close()"]
+  monitor:
+    <<: *app
+    build: {context: .., dockerfile: stack/Dockerfile.worker}
+    environment:
+      <<: *env
+      CHECKER_RETENTION_DAYS: ${CHECKER_RETENTION_DAYS:-90}
+    depends_on: *ready
+    command: [python, -m, checker.stack.runtime, monitor]
+    healthcheck:
+      <<: *probe
+      test: [CMD, python, -m, checker.stack.deploy_health, monitor]
+  bot:
+    <<: *app
+    build: {context: .., dockerfile: stack/Dockerfile.bot}
+    profiles: [telegram]
+    depends_on: *ready
+    environment:
+      <<: *env
+      CHECKER_BOT_TOKEN: ${CHECKER_BOT_TOKEN:-}
+      CHECKER_TEST_TELEGRAM_IDS: ${CHECKER_TEST_TELEGRAM_IDS:-}
+      CHECKER_IDENTITY_KEY: ${CHECKER_IDENTITY_KEY:-}
+    healthcheck:
+      <<: *probe
+      test: [CMD, python, -m, checker.stack.deploy_health, bot]
+  frontend:
+    build: {context: .., dockerfile: stack/Dockerfile.frontend}
+    restart: unless-stopped
+    logging: *logs
+    healthcheck:
+      <<: *probe
+      test: [CMD, wget, -q, -O, /dev/null, 'http://127.0.0.1:8080/admin-ui/']
+  nginx:
+    image: nginx:stable-alpine
+    restart: unless-stopped
+    logging: *logs
+    depends_on:
+      api: {condition: service_healthy}
+      frontend: {condition: service_healthy}
+    ports: ["127.0.0.1:8443:443"]
+    volumes:
+      - ./nginx.conf:/etc/nginx/nginx.conf:ro
+      - ./tls:/etc/nginx/tls:ro
+    healthcheck:
+      <<: *probe
+      test: [CMD-SHELL, 'wget --no-check-certificate -q -O /dev/null https://127.0.0.1/health && wget --no-check-certificate -q -O /dev/null https://127.0.0.1/admin-ui/']
+  # Isolated disposable test profile retained; never execute on deployment data.
+  test-postgres:
+    image: postgres:16
+    profiles: [test]
+    restart: unless-stopped
+    environment: {POSTGRES_DB: checker_test, POSTGRES_USER: fixture_test, POSTGRES_PASSWORD: disposable-test-only}
+    healthcheck: {test: [CMD-SHELL, 'pg_isready -U fixture_test -d checker_test'], interval: 5s, timeout: 3s, retries: 20}
+  test-redis:
+    image: redis:7-alpine
+    profiles: [test]
+    restart: unless-stopped
+    healthcheck: {test: [CMD-SHELL, 'redis-cli ping | grep -qx PONG'], interval: 5s, timeout: 3s, retries: 20}
+  tests:
+    build: {context: .., dockerfile: stack/Dockerfile}
+    profiles: [test]
+    # One-shot test runner; exit status, not persistent health.
+    restart: "no"
+    environment:
+      CHECKER_TEST_PG_URL: postgresql+asyncpg://fixture_test:disposable-test-only@test-postgres:5432/checker_test
+      CHECKER_TEST_REDIS_URL: redis://test-redis:6379/0
+      CHECKER_RUN_DESTRUCTIVE_TESTS: '1'
+    depends_on:
+      test-postgres: {condition: service_healthy}
+      test-redis: {condition: service_healthy}
+    command: [python, -m, unittest, discover, -s, checker/stack/tests, -v]
+    healthcheck:
+      test: [CMD, python, -c, "import pathlib; assert b'unittest' in pathlib.Path('/proc/1/cmdline').read_bytes()"]
+      interval: 30s
+      timeout: 3s
+      retries: 2
+volumes:
+  pgdata:
+  redisdata:

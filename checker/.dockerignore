@@ -1,9 +1,13 @@
 **/__pycache__
 **/*.pyc
 **/.env
+**/.env.*
 **/*.db
 **/*.db-wal
 **/*.db-shm
 **/node_modules
 **/dist
 **/coverage
+stack/tls/
+stack/backups/
+**/*.log

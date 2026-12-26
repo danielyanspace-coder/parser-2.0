@@ -1,0 +1,5 @@
+# User crontab (crontab -e), user with Docker access; server local timezone.
+# Adjust absolute checkout path. Logs should be rotated separately.
+SHELL=/bin/bash
+PATH=/usr/local/bin:/usr/bin:/bin
+0 3 * * * /bin/bash /opt/parser-2.0/checker/stack/backup.sh >> /opt/parser-2.0/checker/stack/backup.log 2>&1
