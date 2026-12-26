@@ -16,3 +16,7 @@ python3.12 -m checker.benchmark
 Демонстрация создаёт временную SQLite БД и удаляет её при завершении. Нет сетевого сервиса, API-ключей или публичного доступа. `stub` возвращает UNAVAILABLE, `mock` возвращает фиксированные тестовые результаты. Оба режима не работают с внешними данными.
 
 См. [ARCHITECTURE.md](ARCHITECTURE.md), [TEST_REPORT.md](TEST_REPORT.md), [FINANCIAL_AUDIT.md](FINANCIAL_AUDIT.md), [FINAL_REPORT.md](FINAL_REPORT.md).
+
+## Закрытый Telegram-интерфейс
+
+Для ручной локальной демонстрации на Aiogram с явно разрешёнными тестерами см. [telegram/README.md](telegram/README.md). Он использует то же синтетическое ядро и тестовые кредиты. Реальные идентификаторы для проверок и денежные операции не принимаются.

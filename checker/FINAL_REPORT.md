@@ -30,3 +30,7 @@
 ## Производительность и инструкция
 
 Фактические числа в TEST_REPORT.md. Локальный запуск: Python 3.12, команды README. Инструкции production-deployment нет: сервис не готов, не разворачивать публично.
+
+## Дополнение: закрытый Telegram QA-интерфейс
+
+После первоначального отчёта добавлен Aiogram-бот для синтетических сценариев и тестовых кредитов с allowlist, русскоязычным меню, пакетами, progress message, историей и локальным polling. Это не реализация платного сервиса исходного ТЗ. См. [telegram/README.md](telegram/README.md) и [telegram/TELEGRAM_TEST_REPORT.md](telegram/TELEGRAM_TEST_REPORT.md) для актуальных результатов и ограничений.

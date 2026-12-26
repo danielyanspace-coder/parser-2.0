@@ -176,6 +176,20 @@ class Store:
             rows=[dict(r) for r in con.execute('SELECT position,fixture,price,state,result FROM tasks WHERE batch_id=? ORDER BY position',(batch,))]
             return {'tasks':rows,'total':len(rows),'complete':sum(r['state']=='done' for r in rows), 'spent':sum(r['price'] for r in rows if r['result'] in ('OK','RISK'))}
 
+    def history(self, account, *, page=0, size=5):
+        """Account-scoped, bounded page of synthetic batch summaries."""
+        self._account(account)
+        if type(page) is not int or not 0<=page<=1000 or type(size) is not int or not 1<=size<=20:
+            raise InvalidRequest('invalid history page')
+        with self.connect() as con:
+            rows=con.execute("""SELECT b.id,b.created,COUNT(t.id) AS total,
+                SUM(CASE WHEN t.state='done' THEN 1 ELSE 0 END) AS complete,
+                SUM(CASE WHEN t.result IN ('OK','RISK') THEN t.price ELSE 0 END) AS spent
+                FROM batches b JOIN tasks t ON t.batch_id=b.id WHERE b.account_id=?
+                GROUP BY b.id ORDER BY b.created DESC,b.rowid DESC LIMIT ? OFFSET ?""",
+                (account,size+1,page*size)).fetchall()
+            return {'items':[dict(r) for r in rows[:size]],'page':page,'has_next':len(rows)>size}
+
     def audit(self):
         with self.connect() as con:
             issues=con.execute('''SELECT a.id FROM accounts a LEFT JOIN ledger l ON l.account_id=a.id GROUP BY a.id
