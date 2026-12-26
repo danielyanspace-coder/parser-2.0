@@ -76,3 +76,23 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
     async def test_admin_cannot_adjust_and_disabled_config(self):
         a=await self.login('admin'); r=await self.client.post('/admin/api/users/test-a/adjust',json={'units':20,'reason':'fixture','request_key':uuid.uuid4().hex},headers={'x-csrf-token':a['csrf']});self.assertEqual(r.status_code,403)
         app.state.admin=None;self.assertEqual((await self.client.get('/admin/api/settings')).status_code,404)
+
+    async def test_emergency_rbac_audit_and_no_plaintext(self):
+        from cryptography.fernet import Fernet
+        await self.store.credit('test-emergency',100,'test-seed')
+        await self.store.submit('test-emergency','batch',['fixture-alpha'])
+        a=await self.login('admin')
+        path='/admin/api/settings/emergency-stop'
+        self.assertEqual((await self.client.post(path,json={'reason':'fixture stop'},headers={'x-csrf-token':a['csrf']})).status_code,403)
+        a=await self.login('superadmin'); headers={'x-csrf-token':a['csrf']}
+        with patch.dict(os.environ,{'CHECKER_AUDIT_FERNET_KEY':Fernet.generate_key().decode()}):
+            res=await self.client.post(path,json={'reason':'fixture 123456789012'},headers=headers)
+        self.assertEqual(res.status_code,200,res.text)
+        self.assertEqual(res.json()['released_tasks'],1)
+        entries=(await self.client.get('/admin/api/audit')).json()['items']
+        self.assertEqual(entries[0]['action'],'emergency.stop')
+        self.assertNotIn('123456789012',str(entries)); self.assertNotIn('ip_ciphertext',str(entries)); self.assertNotIn('127.0.0.1',str(entries))
+        self.assertEqual((await self.client.post('/admin/api/settings/emergency-reset',json={'reason':'fixture reset'},headers=headers)).json(),{'paused':True,'emergency':False})
+        self.assertEqual((await self.store.settings())['paused'],1)
+        response=await self.client.post('/admin/api/settings/emergency-stop',json={'reason':'123456789012'*30},headers=headers)
+        self.assertEqual(response.status_code,422); self.assertNotIn('123456789012',response.text)

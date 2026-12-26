@@ -11,3 +11,7 @@
 Добавлена закрытая QA-веб-консоль: 9 новых backend, 2 frontend smoke теста, 1 реальный Playwright E2E пройдены; 54 прежних Python теста тоже прошли. [Отчёт](stack/admin/TEST_REPORT.md).
 
 Локальная Playwright fixture-проверка: 8 новых тестов пройдены (включая реальные Chromium сценарии), 32 прежних SQLite/Aiogram пройдены. Промышленный BrowserProvider и RuCaptcha остаются отключёнными. [Отчёт](browser_lab/TEST_REPORT.md).
+
+### Локальный мониторинг и защита
+
+См. [SAFETY_REPORT.md](stack/SAFETY_REPORT.md): heartbeat, Prometheus, TTL, privacy аудита и транзакционный kill switch закрытого fixture-стенда. Реальных внешних каналов/интеграций нет.

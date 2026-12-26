@@ -4,6 +4,7 @@ from dataclasses import dataclass
 from fastapi import HTTPException,Request
 from ..settings import Controls
 from ..db import execute,now
+from ..privacy import audit_peer,clean_reason
 
 COOKIE='fixture_admin_session'
 ROLES={'viewer':0,'admin':1,'superadmin':2}
@@ -54,7 +55,8 @@ def ip(request): return (request.client.host if request.client else 'unknown')[:
 def digest(value): return hashlib.sha256(value.encode()).hexdigest()
 
 async def audit(c,actor,role,action,target,reason,peer,outcome='ok'):
-    await execute(c,'INSERT INTO admin_audit(actor,role,action,target,reason,ip,outcome,created) VALUES (:a,:r,:x,:target,:why,:ip,:o,:t)',a=actor,r=role,x=action,target=target,why=reason,ip=peer,o=outcome,t=now())
+    masked,ciphertext=audit_peer(peer)
+    await execute(c,'INSERT INTO admin_audit(actor,role,action,target,reason,ip,ip_ciphertext,outcome,created) VALUES (:a,:r,:x,:target,:why,:ip,:enc,:o,:t)',a=actor,r=role,x=action,target=target,why=clean_reason(reason),ip=masked,enc=ciphertext,o=outcome,t=now())
 
 class Auth:
     def __init__(self,store,redis,config):

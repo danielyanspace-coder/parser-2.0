@@ -172,3 +172,5 @@ npm warn Unknown env config "http-proxy". This will stop working in the next maj
 PLAYWRIGHT E2E OK: login + 2FA, dashboard, settings, test adjustment, history, audit, logout
 
 ```
+
+Мониторинг, privacy, emergency stop/reset, local alerts: новый E2E OK; подробный [SAFETY_REPORT.md](../SAFETY_REPORT.md).

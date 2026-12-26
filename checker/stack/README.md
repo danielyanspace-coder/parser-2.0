@@ -44,7 +44,7 @@ Runner creates temporary PostgreSQL 16.2 and Redis 6.2.14 loopback servers, runs
 
 ## Known limitations
 
-This stack is explicitly constrained to fixture QA, not hardened for public production. There is no real provider, production data migration, true public admin, payment integration, infrastructure monitoring/alerts, TLS/secret rotation/backups, HA, distributed global breaker, long-term outbox cleanup or DLQ replay UI. Compose and live Telegram polling were not exercised. Redis local test restarted with persistence disabled to verify DB-authoritative recovery; Compose AOF behavior was not verified. Global admission and claim locks deliberately limit throughput. Task latency is DB acceptance-to-finish; the load submits 100 synthetic jobs then uses 2 local async workers, not 100 simultaneous calls to an external provider. Pending jobs survive outages through PostgreSQL; final bot message recovery is still via history. No arbitrary payloads accepted.
+This stack is explicitly constrained to fixture QA, not hardened for public production. There is no real provider, production data migration, true public admin, payment integration, public infrastructure monitoring/alerts, TLS/secret rotation/backups, HA, distributed global breaker, long-term outbox cleanup or DLQ replay UI. Compose and live Telegram polling were not exercised. Redis local test restarted with persistence disabled to verify DB-authoritative recovery; Compose AOF behavior was not verified. Global admission and claim locks deliberately limit throughput. Task latency is DB acceptance-to-finish; the load submits 100 synthetic jobs then uses 2 local async workers, not 100 simultaneous calls to an external provider. Pending jobs survive outages through PostgreSQL; final bot message recovery is still via history. No arbitrary payloads accepted.
 
 ### Offline invoice-state QA
 
@@ -53,3 +53,7 @@ This stack is explicitly constrained to fixture QA, not hardened for public prod
 ### Закрытая веб-консоль
 
 [admin/README.md](admin/README.md) — React/TS/Vite + FastAPI для QA-ядра, TOTP/RBAC, настройки, тестовый ledger и аудит. Реальные интеграции отсутствуют. [Фактические тесты](admin/TEST_REPORT.md), включая браузерный E2E.
+
+### Мониторинг и privacy
+
+[SAFETY_REPORT.md](SAFETY_REPORT.md) — локальные alerts, heartbeat, метрики, TTL, маскирование и аварийная остановка QA-очереди.

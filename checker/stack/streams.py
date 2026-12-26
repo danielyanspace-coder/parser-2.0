@@ -30,9 +30,12 @@ class Streams:
         if event is not None:
             await self.redis.xack(self.stream,self.group,event)
             await self.redis.xdel(self.stream,event)
+    async def heartbeat(self,consumer): await self.redis.set(self.prefix+':heartbeat:'+consumer,'1',ex=15)
+    async def drop_heartbeat(self,consumer): await self.redis.delete(self.prefix+':heartbeat:'+consumer)
     async def metrics(self):
         pending=await self.redis.xpending(self.stream,self.group)
-        return {'stream':await self.redis.xlen(self.stream),'pending':pending['pending'],'dead':await self.redis.xlen(self.dead)}
+        active=len({key async for key in self.redis.scan_iter(match=self.prefix+':heartbeat:*')})
+        return {'stream':await self.redis.xlen(self.stream),'pending':pending['pending'],'dead':await self.redis.xlen(self.dead),'active_workers':active}
 
 class Worker:
     def __init__(self,store,streams,mode='stub'):
@@ -58,8 +61,13 @@ class Worker:
             self.failures=0; await self.store.finish(claim,result.status)
         await self.streams.ack(event); return True
     async def run(self,stop):
-        while not stop.is_set():
-            worked=await self.step()
-            if not worked:
-                try: await asyncio.wait_for(stop.wait(),.05)
-                except TimeoutError: pass
+        try:
+            while not stop.is_set():
+                await self.streams.heartbeat(self.consumer)
+                worked=await self.step()
+                if not worked:
+                    try: await asyncio.wait_for(stop.wait(),.05)
+                    except TimeoutError: pass
+        finally:
+            try: await self.streams.drop_heartbeat(self.consumer)
+            except Exception: pass  # TTL expires even if Redis is temporarily unreachable.

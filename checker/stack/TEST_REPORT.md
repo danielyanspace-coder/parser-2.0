@@ -65,3 +65,7 @@ RESTART_VERIFY recovered=1 completed=1 hold=0 ledger_mismatches=0 after actual P
 - Live Telegram polling: токен не предоставлен. Прежние Aiogram transport tests с fake session пройдены, новый PG-адаптер протестирован интеграционно.
 - Redis 7 и PostgreSQL 16 Docker images, перезапуск Docker, backup/restore, production TLS/auth/monitoring: не тестировались. Тестовые реальные локальные серверы версий 16.2/6.2.14 не равнозначны Compose runtime.
 - Внешний провайдер и реальные платежи отсутствуют. Весь модуль остаётся ограниченным фиксированными fixture-ID и искусственными кредитами.
+
+### Мониторинг и защита (26.12.2026)
+
+38 stack tests OK, 32 core/bot tests OK, 2 frontend smoke tests OK, Playwright E2E OK; подробные команды, замеры, повтор целевого unit и ограничения — [SAFETY_REPORT.md](SAFETY_REPORT.md).

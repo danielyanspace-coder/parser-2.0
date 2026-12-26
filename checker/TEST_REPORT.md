@@ -60,3 +60,7 @@ Telegram/React/PostgreSQL/Redis/ARQ/Docker/Nginx/e2e UI — отсутствуе
 ## Local Playwright fixture tests
 
 [browser_lab/TEST_REPORT.md](browser_lab/TEST_REPORT.md): 8 новых тестов (2 реальные Chromium), 32 прежних SQLite/Aiogram пройдены. Внешний провайдер/CAPTCHA API не реализованы и не запускались. PG/Redis/админка не менялись на этом этапе.
+
+### Мониторинг и защита (26.12.2026)
+
+38 stack tests OK, 32 core/bot tests OK, 2 frontend smoke tests OK, Playwright E2E OK; подробные команды, замеры, повтор целевого unit и ограничения — [SAFETY_REPORT.md](stack/SAFETY_REPORT.md).

@@ -5,6 +5,7 @@ import csv,io,re
 from ...core import InvalidRequest,InsufficientCredits,Conflict,Store
 from ..db import execute,one,rows,now
 from .auth import COOKIE,TTL,audit,ip
+from ..privacy import clean_reason
 
 router=APIRouter(prefix='/admin/api',tags=['fixture-admin'])
 
@@ -16,7 +17,7 @@ def auth(request):
 def require_reason(value):
     value=value.strip()
     if len(value)<3: raise HTTPException(422,'reason required')
-    return value
+    return clean_reason(value)
 
 class Strict(BaseModel): model_config=ConfigDict(extra='forbid',strict=True)
 class Login(Strict):
@@ -54,7 +55,7 @@ async def dashboard(request:Request):
         finance=await one(c,"SELECT COALESCE(sum(available_delta) FILTER(WHERE kind='test_credit'),0) credits,COALESCE(-sum(held_delta) FILTER(WHERE kind='capture'),0) consumed,COALESCE(sum(available_delta) FILTER(WHERE kind='release'),0) released FROM ledger")
         trend=await rows(c,'''SELECT to_char(to_timestamp(b.created / 1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD') AS "day",count(*) total,count(*) FILTER(WHERE t.result IN ('OK','RISK')) successful FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.created>=:w GROUP BY "day" ORDER BY "day"''',w=t-7*day)
     streams=request.app.state.streams; await streams.setup(); redis=await a.redis.ping()
-    return {'users':dict(users),'tasks':dict(tasks),'finance':dict(finance),'queue':await store.metrics(),'streams':await streams.metrics(),'trend':trend,'infra':{'postgres':'ok','redis':'ok' if redis else 'unknown','workers':'not_instrumented'},'mode':'fixture-only'}
+    return {'users':dict(users),'tasks':dict(tasks),'finance':dict(finance),'queue':await store.metrics(),'streams':await streams.metrics(),'trend':trend,'infra':{'postgres':'ok','redis':'ok' if redis else 'unknown','workers':'heartbeat'},'mode':'fixture-only'}
 
 @router.get('/users')
 async def users(request:Request,q:str=Query('',max_length=64),page:int=Query(0,ge=0,le=1000)):
@@ -73,6 +74,7 @@ async def user_detail(account:str,request:Request):
         row=await one(c,'SELECT id,available,held FROM accounts WHERE id=:a',a=account)
         if row is None: raise HTTPException(404,'fixture account not found')
         ledger=await rows(c,'SELECT kind,available_delta,held_delta,reason,created FROM ledger WHERE account_id=:a ORDER BY id DESC LIMIT 50',a=account)
+    for entry in ledger: entry['reason']=clean_reason(entry['reason'])
     return {'account':dict(row),'ledger':ledger,'history':await a.store.history(account)}
 
 @router.post('/users/{account}/adjust')
@@ -97,6 +99,7 @@ async def patch_settings(data:SettingsPatch,request:Request):
     a=auth(request); s=await a.session(request,'admin',write=True); why=require_reason(data.reason)
     if data.price is None and data.paused is None: raise HTTPException(422,'no settings changed')
     async with a.store.engine.begin() as c:
+        await execute(c,'SELECT pg_advisory_xact_lock(8101)')
         previous={r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings ORDER BY key FOR UPDATE')}
         if data.price is not None: await execute(c,"UPDATE settings SET value=:v WHERE key='price'",v=data.price)
         if data.paused is not None: await execute(c,"UPDATE settings SET value=:v WHERE key='paused'",v=int(data.paused))
@@ -110,6 +113,7 @@ async def finance(request:Request,kind:str=Query('',max_length=24),page:int=Quer
     if kind not in ('','test_credit','hold','capture','release','admin_adjust'): raise HTTPException(422,'invalid kind')
     async with a.store.engine.connect() as c:
         records=await rows(c,"SELECT id,account_id,kind,available_delta,held_delta,reason,created FROM ledger WHERE (:k='' OR kind=:k) ORDER BY id DESC LIMIT 51 OFFSET :off",k=kind,off=page*50)
+    for entry in records: entry['reason']=clean_reason(entry['reason'])
     return {'items':records[:50],'has_next':len(records)>50,'audit':await a.store.audit(),'currency':'test credits only'}
 @router.get('/finance/export')
 async def export(request:Request):
@@ -119,7 +123,8 @@ async def export(request:Request):
         await audit(c,s['name'],s['role'],'finance.export','test ledger','CSV export',ip(request))
     buf=io.StringIO(); w=csv.writer(buf); cols=['id','account_id','kind','available_delta','held_delta','reason','created']; w.writerow(cols)
     def escape(x): return "'"+x if isinstance(x,str) and x.lstrip().startswith(('=','+','-','@','\t','\r','\n')) else x
-    for r in records: w.writerow([escape(r[k]) for k in cols])
+    for r in records:
+        r['reason']=clean_reason(r['reason']); w.writerow([escape(r[k]) for k in cols])
     return Response(buf.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="fixture-ledger.csv"'})
 @router.get('/provider')
 async def provider(request:Request):
@@ -132,11 +137,14 @@ async def captcha(request:Request):
     a=auth(request); await a.session(request); return {'status':'disabled','solved':None,'errors':None,'cost':None}
 @router.get('/notifications')
 async def notifications(request:Request):
-    a=auth(request); await a.session(request); return {'status':'not_connected','items':[]}
+    a=auth(request); await a.session(request)
+    from ..telemetry import LocalSink
+    return {'status':'local_only','items':await LocalSink(a.redis,request.app.state.streams.prefix).recent()}
 @router.get('/audit')
 async def audit_log(request:Request,page:int=Query(0,ge=0,le=1000)):
     a=auth(request); await a.session(request,'admin')
-    async with a.store.engine.connect() as c: r=await rows(c,'SELECT * FROM admin_audit ORDER BY id DESC LIMIT 51 OFFSET :off',off=page*50)
+    async with a.store.engine.connect() as c: r=await rows(c,'SELECT id,actor,role,action,target,reason,ip,outcome,created FROM admin_audit ORDER BY id DESC LIMIT 51 OFFSET :off',off=page*50)
+    for entry in r: entry['reason']=clean_reason(entry['reason'])
     return {'items':r[:50],'has_next':len(r)>50}
 
 class Reason(Strict): reason:str=Field(min_length=3,max_length=240)
@@ -151,3 +159,23 @@ async def provider_test(data:Reason,request:Request):
     r=await p.check('fixture-alpha',CheckContext(0)); healthy=await p.healthcheck()
     async with a.store.engine.begin() as c: await audit(c,s['name'],s['role'],'provider.fixture_test',mode,why,ip(request))
     return {'mode':mode,'status':r.status,'healthy':healthy,'duration_ms':r.duration_ms,'fixture_only':True}
+
+@router.post('/settings/emergency-stop')
+async def emergency_stop(data:Reason,request:Request):
+    a=auth(request); s=await a.session(request,'superadmin',write=True); why=require_reason(data.reason)
+    async with a.store.engine.begin() as c:
+        count=await a.store.emergency_stop_tx(c)
+        await audit(c,s['name'],s['role'],'emergency.stop',f'released:{count}',why,ip(request))
+    await a.redis.delete(request.app.state.controls.prefix+':settings')
+    return {'released_tasks':count,'paused':True,'emergency':True}
+
+@router.post('/settings/emergency-reset')
+async def emergency_reset(data:Reason,request:Request):
+    a=auth(request); s=await a.session(request,'superadmin',write=True); why=require_reason(data.reason)
+    async with a.store.engine.begin() as c:
+        await execute(c,'SELECT pg_advisory_xact_lock(8101)')
+        await execute(c,'SELECT pg_advisory_xact_lock(8102)')
+        await execute(c,"UPDATE settings SET value=CASE WHEN key='emergency' THEN 0 ELSE 1 END WHERE key IN ('paused','emergency')")
+        await audit(c,s['name'],s['role'],'emergency.reset','remains paused',why,ip(request))
+    await a.redis.delete(request.app.state.controls.prefix+':settings')
+    return {'paused':True,'emergency':False}

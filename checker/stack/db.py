@@ -16,7 +16,7 @@ async def rows(conn,sql,**params): return [dict(r) for r in (await execute(conn,
 class PGStore:
     def __init__(self,url):
         if not url.startswith('postgresql+asyncpg://'): raise ValueError('asyncpg URL required')
-        self.engine=create_async_engine(url,pool_size=10,max_overflow=5,pool_pre_ping=True)
+        self.engine=create_async_engine(url,pool_size=10,max_overflow=5,pool_pre_ping=True,hide_parameters=True)
     async def close(self): await self.engine.dispose()
     async def credit(self,account,amount,key):
         Store._account(account); Store._key(key)
@@ -62,7 +62,7 @@ class PGStore:
                 if [r['fixture'] for r in existing]!=fixtures: raise Conflict('idempotency mismatch')
                 return prior['id']
             s={r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings')}
-            if s['paused']: raise InvalidRequest('queue paused')
+            if s['paused'] or s.get('emergency'): raise InvalidRequest('queue paused')
             active=await one(c,"SELECT count(*) AS n FROM tasks WHERE state<>'done'")
             if active['n']+len(fixtures)>CAPACITY: raise InvalidRequest('test queue capacity reached')
             b=uuid.uuid4().hex; p=s['price']; await self._entry(c,a,'hold:'+b,'hold',-p*len(fixtures),p*len(fixtures),'batch reservation')
@@ -74,7 +74,7 @@ class PGStore:
     async def claim(self,seconds=30):
         async with self.engine.begin() as c:
             await execute(c,'SELECT pg_advisory_xact_lock(8102)')
-            if (await one(c,"SELECT value FROM settings WHERE key='paused'"))['value']: return None
+            if (await one(c,"SELECT COALESCE(max(value),0) AS value FROM settings WHERE key IN ('paused','emergency')"))['value']: return None
             # At most one active fixture per account. Oldest dispatch first; deterministic tie-break.
             row=await one(c,"""SELECT t.id,t.fixture,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id JOIN accounts a ON a.id=b.account_id
               WHERE t.state='queued' AND NOT EXISTS (SELECT 1 FROM tasks x JOIN batches y ON y.id=x.batch_id WHERE y.account_id=b.account_id AND x.state='running')
@@ -113,6 +113,7 @@ class PGStore:
         async with self.engine.connect() as c:
             if not await one(c,'SELECT id FROM batches WHERE id=:b AND account_id=:a',b=b,a=a): raise InvalidRequest('batch not found')
             r=await rows(c,'SELECT position,fixture,price,state,result FROM tasks WHERE batch_id=:b ORDER BY position',b=b)
+            if not r: raise InvalidRequest('fixture results expired')
             return {'tasks':r,'total':len(r),'complete':sum(x['state']=='done' for x in r),'spent':sum(x['price'] for x in r if x['result'] in ('OK','RISK'))}
     async def history(self,a,page=0,size=5):
         Store._account(a)
@@ -132,7 +133,34 @@ class PGStore:
                 count(*) FILTER(WHERE t.result='UNAVAILABLE') unavailable,
                 COALESCE(sum(GREATEST(t.attempts-1,0)),0) retries,
                 (SELECT count(*) FROM outbox WHERE kind='dead') dead_letters,
+                count(*) FILTER(WHERE t.finished>=:cutoff) recent_completed,
+                count(*) FILTER(WHERE t.finished>=:cutoff AND t.result='UNAVAILABLE') recent_unavailable,
+                COALESCE(sum(GREATEST(t.attempts-1,0)) FILTER(WHERE b.created>=:cutoff OR t.finished>=:cutoff),0) recent_retries,
+                count(*) FILTER(WHERE b.created>=:cutoff) recent_admitted,
+                (SELECT COALESCE(max(n),0) FROM (SELECT count(*) n FROM tasks x JOIN batches y ON y.id=x.batch_id WHERE y.created>=:cutoff GROUP BY y.account_id) burst) max_account_minute,
                 percentile_cont(0.5) WITHIN GROUP (ORDER BY t.finished-b.created) FILTER (WHERE t.state='done') p50_ms,
                 percentile_cont(0.95) WITHIN GROUP (ORDER BY t.finished-b.created) FILTER (WHERE t.state='done') p95_ms,
                 percentile_cont(0.99) WITHIN GROUP (ORDER BY t.finished-b.created) FILTER (WHERE t.state='done') p99_ms
-                FROM tasks t JOIN batches b ON b.id=t.batch_id"""))
+                FROM tasks t JOIN batches b ON b.id=t.batch_id""",cutoff=now()-60000))
+
+    async def emergency_stop_tx(self,c):
+        """Stop admission/claims and settle every still-open synthetic hold atomically."""
+        await execute(c,'SELECT pg_advisory_xact_lock(8101)')
+        await execute(c,'SELECT pg_advisory_xact_lock(8102)')
+        await execute(c,"UPDATE settings SET value=1 WHERE key IN ('paused','emergency')")
+        opened=await rows(c,"SELECT t.*,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.state<>'done' ORDER BY t.id FOR UPDATE OF t")
+        for row in opened: await self._settle(c,row,Status.UNAVAILABLE)
+        return len(opened)
+    async def emergency_stop(self):
+        async with self.engine.begin() as c: return await self.emergency_stop_tx(c)
+    async def expire_history(self,days=90):
+        if type(days) is not int or not 1<=days<=3650: raise ValueError('invalid retention period')
+        before=now()-days*86400000
+        async with self.engine.begin() as c:
+            # Keep batch keys as idempotency tombstones and all ledger entries/balances.
+            # Delete only wholly settled batches whose final task is older than cutoff.
+            condition="t.batch_id IN (SELECT batch_id FROM tasks GROUP BY batch_id HAVING bool_and(state='done') AND max(finished)<:before)"
+            await execute(c,"DELETE FROM outbox o USING tasks t WHERE o.task_id=t.id AND "+condition,before=before)
+            deleted=await execute(c,"DELETE FROM tasks t WHERE "+condition,before=before)
+            audit=await execute(c,'DELETE FROM admin_audit WHERE created<:before',before=before)
+            return {'tasks':deleted.rowcount,'audit':audit.rowcount}

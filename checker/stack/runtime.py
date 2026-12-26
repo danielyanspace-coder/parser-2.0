@@ -30,7 +30,16 @@ async def bot_main():
             await dispatcher.start_polling(bot,allowed_updates=['message','callback_query'],close_bot_session=False,tasks_concurrency_limit=10)
     finally: await redis.aclose(); await store.close()
 
+async def monitor_main():
+    from .telemetry import Monitor,LocalSink
+    store,redis,streams,_=resources(); stop=asyncio.Event(); loop=asyncio.get_running_loop()
+    for sig in (signal.SIGINT,signal.SIGTERM): loop.add_signal_handler(sig,stop.set)
+    try:
+        monitor=Monitor(store,redis,streams,LocalSink(redis,streams.prefix),retention_days=int(os.getenv('CHECKER_RETENTION_DAYS','90')))
+        await monitor.run(stop)
+    finally: await redis.aclose(); await store.close()
+
 if __name__=='__main__':
     import sys
-    if len(sys.argv)!=2 or sys.argv[1] not in ('worker','bot'): raise SystemExit('worker or bot')
-    asyncio.run(worker_main() if sys.argv[1]=='worker' else bot_main())
+    if len(sys.argv)!=2 or sys.argv[1] not in ('worker','bot','monitor'): raise SystemExit('worker, bot or monitor')
+    asyncio.run({'worker':worker_main,'bot':bot_main,'monitor':monitor_main}[sys.argv[1]]())

@@ -48,11 +48,22 @@ services:
       CHECKER_ADMIN_USERS_JSON: ${CHECKER_ADMIN_USERS_JSON:-}
       CHECKER_ADMIN_ORIGIN: ${CHECKER_ADMIN_ORIGIN:-}
       CHECKER_ADMIN_INSECURE_LOCAL: ${CHECKER_ADMIN_INSECURE_LOCAL:-0}
+      CHECKER_AUDIT_FERNET_KEY: ${CHECKER_AUDIT_FERNET_KEY:-}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}
-    command: [uvicorn, checker.stack.api:app, --host, 0.0.0.0, --port, '8000']
+    command: [uvicorn, checker.stack.api:app, --host, 0.0.0.0, --port, '8000', --no-access-log]
     # No host port exposed.
+  monitor:
+    <<: *app
+    depends_on:
+      migrate: {condition: service_completed_successfully}
+      redis: {condition: service_healthy}
+    environment:
+      <<: *env
+      CHECKER_RETENTION_DAYS: ${CHECKER_RETENTION_DAYS:-90}
+    command: [python, -m, checker.stack.runtime, monitor]
+    restart: on-failure
   bot:
     <<: *app
     profiles: [telegram]

@@ -1,10 +1,13 @@
 from contextlib import asynccontextmanager
-from fastapi import FastAPI,Request,HTTPException
+from fastapi import FastAPI,Request,HTTPException,Response
 from fastapi.staticfiles import StaticFiles
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse
 from pathlib import Path
 from .admin.auth import AdminConfig,Auth
 from .admin.routes import router as admin_router
 from .runtime import resources
+from .telemetry import collect,prometheus
 
 @asynccontextmanager
 async def lifespan(app):
@@ -16,6 +19,11 @@ async def lifespan(app):
     finally: await app.state.redis.aclose(); await app.state.store.close()
 
 app=FastAPI(title='Private fixture QA health',lifespan=lifespan,docs_url=None,redoc_url=None,openapi_url=None)
+@app.exception_handler(RequestValidationError)
+async def private_validation_error(request,exc):
+    # Validation must not echo submitted values (including credentials).
+    return JSONResponse({'detail':'invalid request'},status_code=422)
+
 @app.get('/health')
 async def health(request:Request):
     s=request.app.state
@@ -26,9 +34,12 @@ async def health(request:Request):
 @app.get('/metrics')
 async def metrics(request:Request):
     s=request.app.state
-    if not await s.controls.permit('ip',request.client.host if request.client else 'unknown',limit=30): raise HTTPException(429,'rate limited')
-    await s.streams.setup()
-    return {'db':await s.store.metrics(),'stream':await s.streams.metrics()}
+    return Response(prometheus(await collect(s.store,s.redis,s.streams)),media_type='text/plain; version=0.0.4')
+
+@app.get('/metrics/json')
+async def metrics_json(request:Request):
+    s=request.app.state
+    return await collect(s.store,s.redis,s.streams)
 
 app.include_router(admin_router)
 

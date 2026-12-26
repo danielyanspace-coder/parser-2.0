@@ -39,3 +39,4 @@ lab_notices=Table('lab_notices',metadata,Column('invoice_id',ForeignKey('lab_inv
 admin_audit=Table('admin_audit',metadata,Column('id',BigInteger,primary_key=True,autoincrement=True),Column('actor',String(64),nullable=False),
     Column('role',String(16),nullable=False),Column('action',String(48),nullable=False),Column('target',String(128),nullable=False),
     Column('reason',String(240),nullable=False),Column('ip',String(64),nullable=False),Column('outcome',String(24),nullable=False),Column('created',BigInteger,nullable=False))
+admin_audit.append_column(Column('ip_ciphertext',Text,nullable=True))

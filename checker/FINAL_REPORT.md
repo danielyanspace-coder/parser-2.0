@@ -50,3 +50,7 @@ FastAPI auth TOTP/RBAC, Redis session/limiter/CSRF, PG audit, React+TS/Vite: о�
 ## Дополнение: локальные Playwright fixture-тесты
 
 Добавлен opt-in `browser_lab/`, строго собственная фиксированная HTML-страница, три синтетических статуса, challenge stop, timeout/malformed, закрытие контекста. Промышленный BrowserProvider, внешний provider_config, прокси/fingerprint и RuCaptcha не реализованы, заглушки не менялись. [Фактические тесты](browser_lab/TEST_REPORT.md), [запуск и границы](browser_lab/README.md).
+
+### Локальный мониторинг и защита
+
+См. [SAFETY_REPORT.md](stack/SAFETY_REPORT.md): heartbeat, Prometheus, TTL, privacy аудита и транзакционный kill switch закрытого fixture-стенда. Реальных внешних каналов/интеграций нет.
