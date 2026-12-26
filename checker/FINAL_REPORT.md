@@ -34,3 +34,7 @@
 ## Дополнение: закрытый Telegram QA-интерфейс
 
 После первоначального отчёта добавлен Aiogram-бот для синтетических сценариев и тестовых кредитов с allowlist, русскоязычным меню, пакетами, progress message, историей и локальным polling. Это не реализация платного сервиса исходного ТЗ. См. [telegram/README.md](telegram/README.md) и [telegram/TELEGRAM_TEST_REPORT.md](telegram/TELEGRAM_TEST_REPORT.md) для актуальных результатов и ограничений.
+
+## Дополнение: PostgreSQL/Redis QA-стек
+
+Модуль `stack/` добавляет SQLAlchemy/Alembic/asyncpg, PostgreSQL ledger и очередь, Redis Streams/outbox, отдельный worker, rate limiting/cache, минимальный FastAPI и Compose. Сохраняет фиксированные синтетические сценарии и тестовые кредиты. Реальные локальные серверы проверены; Docker Compose, live bot, публичный production не запускались. См. [stack/README.md](stack/README.md) и [stack/TEST_REPORT.md](stack/TEST_REPORT.md).

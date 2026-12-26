@@ -44,3 +44,7 @@ python -m checker.benchmark
 ## Не запускались
 
 Telegram/React/PostgreSQL/Redis/ARQ/Docker/Nginx/e2e UI — отсутствует реализация или среда. Реальные Crypto Pay/Heleket/RuCaptcha/внешний провайдер — отсутствуют интеграции и ключи; намеренно отключены. BrowserProvider на HTML с CAPTCHA не реализован. Проверка боевой инфраструктуры и нагрузка на VPS не запускались.
+
+## Дополнение: интеграционный PostgreSQL/Redis стек
+
+Фактические результаты новой реализации и замеры в [stack/TEST_REPORT.md](stack/TEST_REPORT.md): 10 интеграционных тестов на реальных локальных PostgreSQL/Redis, 32 ранее существующих теста, отдельный успешный probe реального рестарта обоих серверов. Docker Compose не запускался (Docker отсутствует).

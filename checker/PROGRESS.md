@@ -3,3 +3,5 @@
 Локальное тестовое ядро, консольная демонстрация, тесты, замер и документация выполнены. Коммерческий Telegram-сервис и производственное развёртывание не выполнены. См. FINAL_REPORT.md для списка расхождений с исходным ТЗ.
 
 Добавлен закрытый Telegram QA-интерфейс на Aiogram. Фактические тесты и отклонения: [telegram/TELEGRAM_TEST_REPORT.md](telegram/TELEGRAM_TEST_REPORT.md). Боевой Telegram API не запускался.
+
+Добавлен PostgreSQL/Redis fixture integration lab; 10 интеграционных и 32 прежних теста пройдены, отдельный перезапуск настоящих локальных PostgreSQL/Redis проверен; Compose не запускался. [stack/TEST_REPORT.md](stack/TEST_REPORT.md).

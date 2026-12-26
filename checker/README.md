@@ -20,3 +20,7 @@ python3.12 -m checker.benchmark
 ## Закрытый Telegram-интерфейс
 
 Для ручной локальной демонстрации на Aiogram с явно разрешёнными тестерами см. [telegram/README.md](telegram/README.md). Он использует то же синтетическое ядро и тестовые кредиты. Реальные идентификаторы для проверок и денежные операции не принимаются.
+
+## PostgreSQL / Redis
+
+[stack/README.md](stack/README.md) — независимый интеграционный стек для того же закрытого QA-каталога. Содержит Alembic, asyncpg, Redis Streams/outbox, отдельный fixture worker, минимальный API и Compose для тестовых сервисов. Фактические тесты: [stack/TEST_REPORT.md](stack/TEST_REPORT.md). SQLite-демо остаётся доступным; перенос реальных данных и публичный production не выполнены.
