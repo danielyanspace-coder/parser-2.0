@@ -234,3 +234,46 @@ async def emergency_reset(data:Reason,request:Request):
         await audit(c,s['name'],s['role'],'emergency.reset','remains paused',why,ip(request))
     await request.app.state.controls.invalidate()
     return {'paused':True,'emergency':False}
+
+@router.get('/payments')
+async def payment_invoices(request:Request,status:str=Query('',max_length=24),provider:str=Query('',max_length=16),
+                           days:int=Query(30,ge=1,le=3650),page:int=Query(0,ge=0,le=1000)):
+    from ..payments.reporting import list_invoices,summary
+    from ..payments.base import PaymentError
+    a=auth(request); await a.session(request)
+    try:
+        result=await list_invoices(a.store,status,provider,days,page)
+        service=getattr(request.app.state,'payments',None)
+        return {**result,'summary':await summary(a.store,days),'enabled':list(service.providers) if service else [],
+                'config_error':bool(getattr(request.app.state,'payments_config_error',False))}
+    except PaymentError: raise HTTPException(422,'invalid payment filter') from None
+
+@router.get('/payments/export')
+async def export_payments(request:Request,status:str=Query('',max_length=24),provider:str=Query('',max_length=16),
+                          days:int=Query(30,ge=1,le=3650)):
+    from ..payments.reporting import list_invoices
+    from ..payments.base import PaymentError
+    a=auth(request); s=await a.session(request,'admin')
+    try: result=await list_invoices(a.store,status,provider,days,0,5000)
+    except PaymentError: raise HTTPException(422,'invalid payment filter') from None
+    async with a.store.engine.begin() as c:
+        await audit(c,s['name'],s['role'],'payment.export','external receipts','CSV export',ip(request))
+    cols=['order_id','provider','environment','invoice_id','currency','amount','status','provider_status','created','updated',
+          'review','review_reason','refund_status','paid_amount','fee_amount','fee_currency','recorded_at']
+    def escape(v): return "'"+v if isinstance(v,str) and v.lstrip().startswith(('=','+','-','@','\t','\r','\n')) else v
+    out=io.StringIO(); w=csv.writer(out); w.writerow(cols)
+    for r in result['items']: w.writerow([escape(r.get(k)) for k in cols])
+    return Response(out.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="payment-receipts.csv"',
+        'X-Export-Truncated':'1' if result['has_next'] else '0'})
+
+@router.post('/payments/reconcile')
+async def reconcile_payments(data:Reason,request:Request):
+    a=auth(request); s=await a.session(request,'admin',write=True); why=require_reason(data.reason)
+    service=getattr(request.app.state,'payments',None)
+    if service is None: raise HTTPException(409,'external payments disabled')
+    # Bounded due batch; no user-supplied URLs or account mutations.
+    if not await a.limits.permit('user','external-reconcile',limit=2,seconds=60):
+        raise HTTPException(429,'reconciliation rate limited')
+    async with a.store.engine.begin() as c:
+        await audit(c,s['name'],s['role'],'payment.reconcile','due external invoices',why,ip(request))
+    return await service.reconcile(limit=2)

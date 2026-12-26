@@ -57,3 +57,7 @@ notification_outbox=Table('notification_outbox',metadata,
     CheckConstraint("(state='sending') = (lease IS NOT NULL AND lease_until IS NOT NULL)",name='notification_lease'),
     CheckConstraint('attempts>=0',name='notification_attempts'))
 Index('notification_ready',notification_outbox.c.state,notification_outbox.c.available_at,notification_outbox.c.id)
+
+# Separate monetary receipt journal; no foreign key to fixture accounts or ledger.
+from .payments.schema import define_payment_tables
+payment_invoices,payment_ledger=define_payment_tables(metadata)

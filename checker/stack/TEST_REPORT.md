@@ -73,3 +73,7 @@ RESTART_VERIFY recovered=1 completed=1 hold=0 ledger_mismatches=0 after actual P
 ### Ограничительные настройки QA и аккаунты
 
 Добавлены блокировка/разблокировка, ограничение размера пакета, maintenance, ограничение running (не более 2), пагинация и аудит. Проверка восстановления disposable DB через pg_dump/pg_restore. 40 backend, 32 core, 2 frontend tests OK, Playwright E2E OK. [Отчёт и ограничения](ACCOUNT_CONTROLS_REPORT.md).
+
+## Внешние платёжные адаптеры
+
+Новый отдельный отчёт: [payments/TEST_REPORT.md](payments/TEST_REPORT.md). Реальные API не запускались (нет ключей).

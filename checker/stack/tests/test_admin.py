@@ -201,3 +201,28 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn('credit_min:1->10',targets); self.assertIn('notify_worker_missing:1->0',targets)
         self.assertIn('task_retry_attempts:3->2',targets)
         self.assertTrue(all(entry['actor']=='admin' for entry in entries if entry['action']=='settings.change'))
+
+    async def test_external_payment_reporting_and_reconcile_permissions(self):
+        from unittest.mock import Mock,AsyncMock
+        app.state.payments=None; app.state.payments_config_error=False
+        viewer=await self.login('viewer')
+        self.assertEqual((await self.client.get('/admin/api/payments')).status_code,200)
+        self.assertEqual((await self.client.get('/admin/api/payments/export')).status_code,403)
+        self.assertEqual((await self.client.post('/admin/api/payments/reconcile',json={'reason':'review receipts'},headers={'x-csrf-token':viewer['csrf']})).status_code,403)
+        admin=await self.login('admin'); headers={'x-csrf-token':admin['csrf']}
+        self.assertEqual((await self.client.get('/admin/api/payments?status=unknown')).status_code,422)
+        self.assertEqual((await self.client.post('/admin/api/payments/reconcile',json={'reason':'review receipts'},headers=headers)).status_code,409)
+        service=Mock(); service.providers={'cryptobot':object()}
+        service.reconcile=AsyncMock(return_value={'checked':1,'review':0,'errors':0,'paid':1,'unresolved':0})
+        app.state.payments=service
+        try:
+            self.assertEqual((await self.client.post('/admin/api/payments/reconcile',json={'reason':'review receipts'})).status_code,403)
+            r=await self.client.post('/admin/api/payments/reconcile',json={'reason':'review receipts'},headers=headers)
+            self.assertEqual(r.status_code,200,r.text); service.reconcile.assert_awaited_once_with(limit=2)
+            csv=await self.client.get('/admin/api/payments/export')
+            self.assertEqual(csv.status_code,200); self.assertIn('environment',csv.text)
+            self.assertNotIn('pay_url',csv.text);self.assertNotIn('customer_ref',csv.text)
+            entries=(await self.client.get('/admin/api/audit')).json()['items']
+            self.assertIn('payment.reconcile',{e['action'] for e in entries})
+            self.assertIn('payment.export',{e['action'] for e in entries})
+        finally: app.state.payments=None
