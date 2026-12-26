@@ -27,6 +27,9 @@ class Login(Strict):
 class SettingsPatch(Strict):
     price:int|None=Field(default=None,ge=1,le=10000)
     paused:bool|None=None
+    maintenance:bool|None=None
+    max_batch:int|None=Field(default=None,ge=1,le=5)
+    max_running:int|None=Field(default=None,ge=1,le=2)
     reason:str=Field(min_length=3,max_length=240)
 class Adjustment(Strict):
     units:int=Field(ge=-100,le=100)
@@ -62,20 +65,37 @@ async def users(request:Request,q:str=Query('',max_length=64),page:int=Query(0,g
     a=auth(request); await a.session(request)
     if q and not re.fullmatch(r'[a-zA-Z0-9-]+',q): raise HTTPException(422,'only fixture identity')
     async with a.store.engine.connect() as c:
-        records=await rows(c,"SELECT id,available,held FROM accounts WHERE id LIKE :q ORDER BY id LIMIT 21 OFFSET :off",q=q+'%',off=20*page)
+        records=await rows(c,"SELECT id,available,held,blocked,batch_limit FROM accounts WHERE id LIKE :q ORDER BY id LIMIT 21 OFFSET :off",q=q+'%',off=20*page)
     return {'items':records[:20],'has_next':len(records)>20,'page':page}
 
 @router.get('/users/{account}')
-async def user_detail(account:str,request:Request):
+async def user_detail(account:str,request:Request,ledger_page:int=Query(0,ge=0,le=1000),history_page:int=Query(0,ge=0,le=1000)):
     a=auth(request); await a.session(request)
     try: Store._account(account)
     except InvalidRequest: raise HTTPException(404,'fixture account not found') from None
     async with a.store.engine.connect() as c:
-        row=await one(c,'SELECT id,available,held FROM accounts WHERE id=:a',a=account)
+        row=await one(c,'SELECT id,available,held,blocked,batch_limit FROM accounts WHERE id=:a',a=account)
         if row is None: raise HTTPException(404,'fixture account not found')
-        ledger=await rows(c,'SELECT kind,available_delta,held_delta,reason,created FROM ledger WHERE account_id=:a ORDER BY id DESC LIMIT 50',a=account)
+        ledger=await rows(c,'SELECT id,kind,available_delta,held_delta,reason,created FROM ledger WHERE account_id=:a ORDER BY id DESC LIMIT 51 OFFSET :off',a=account,off=ledger_page*50)
     for entry in ledger: entry['reason']=clean_reason(entry['reason'])
-    return {'account':dict(row),'ledger':ledger,'history':await a.store.history(account)}
+    return {'account':dict(row),'ledger':ledger[:50],'ledger_has_next':len(ledger)>50,'ledger_page':ledger_page,'history':await a.store.history(account,page=history_page)}
+
+class AccountControls(Strict):
+    blocked:bool
+    batch_limit:int|None=Field(default=None,ge=1,le=5)
+    reason:str=Field(min_length=3,max_length=240)
+
+@router.patch('/users/{account}/controls')
+async def account_controls(account:str,data:AccountControls,request:Request):
+    a=auth(request); actor=await a.session(request,'admin',write=True); why=require_reason(data.reason)
+    try: Store._account(account)
+    except InvalidRequest: raise HTTPException(404,'fixture account not found') from None
+    async with a.store.engine.begin() as c:
+        prior=await one(c,'SELECT blocked,batch_limit FROM accounts WHERE id=:a FOR UPDATE',a=account)
+        if prior is None: raise HTTPException(404,'fixture account not found')
+        await execute(c,'UPDATE accounts SET blocked=:blocked,batch_limit=:lim WHERE id=:a',a=account,blocked=data.blocked,lim=data.batch_limit)
+        await audit(c,actor['name'],actor['role'],'account.controls',f"{account}: {int(prior['blocked'])}->{int(data.blocked)}, limit {prior['batch_limit']}->{data.batch_limit}",why,ip(request))
+    return {'blocked':data.blocked,'batch_limit':data.batch_limit}
 
 @router.post('/users/{account}/adjust')
 async def adjust(account:str,data:Adjustment,request:Request):
@@ -97,14 +117,15 @@ async def settings(request:Request):
 @router.patch('/settings')
 async def patch_settings(data:SettingsPatch,request:Request):
     a=auth(request); s=await a.session(request,'admin',write=True); why=require_reason(data.reason)
-    if data.price is None and data.paused is None: raise HTTPException(422,'no settings changed')
+    changes=data.model_dump(exclude={'reason'},exclude_none=True)
+    if not changes: raise HTTPException(422,'no settings changed')
     async with a.store.engine.begin() as c:
         await execute(c,'SELECT pg_advisory_xact_lock(8101)')
+        await execute(c,'SELECT pg_advisory_xact_lock(8102)')
         previous={r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings ORDER BY key FOR UPDATE')}
-        if data.price is not None: await execute(c,"UPDATE settings SET value=:v WHERE key='price'",v=data.price)
-        if data.paused is not None: await execute(c,"UPDATE settings SET value=:v WHERE key='paused'",v=int(data.paused))
-        target=f"price:{previous['price']}->{data.price if data.price is not None else previous['price']}; pause:{previous['paused']}->{int(data.paused) if data.paused is not None else previous['paused']}"
-        await audit(c,s['name'],s['role'],'settings.change',target,why,ip(request))
+        for key,value in changes.items():
+            await execute(c,'UPDATE settings SET value=:v WHERE key=:key',v=int(value),key=key)
+            await audit(c,s['name'],s['role'],'settings.change',f"{key}:{previous[key]}->{int(value)}",why,ip(request))
     await a.redis.delete(request.app.state.controls.prefix+':settings'); return await a.store.settings()
 
 @router.get('/finance')

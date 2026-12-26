@@ -64,3 +64,7 @@ Telegram/React/PostgreSQL/Redis/ARQ/Docker/Nginx/e2e UI — отсутствуе
 ### Мониторинг и защита (26.12.2026)
 
 38 stack tests OK, 32 core/bot tests OK, 2 frontend smoke tests OK, Playwright E2E OK; подробные команды, замеры, повтор целевого unit и ограничения — [SAFETY_REPORT.md](stack/SAFETY_REPORT.md).
+
+### Ограничительные настройки QA и аккаунты
+
+Добавлены блокировка/разблокировка, ограничение размера пакета, maintenance, ограничение running (не более 2), пагинация и аудит. Проверка восстановления disposable DB через pg_dump/pg_restore. 40 backend, 32 core, 2 frontend tests OK, Playwright E2E OK. [Отчёт и ограничения](stack/ACCOUNT_CONTROLS_REPORT.md).

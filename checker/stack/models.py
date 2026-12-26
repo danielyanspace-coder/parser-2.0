@@ -5,6 +5,8 @@ metadata=MetaData()
 accounts=Table('accounts',metadata,Column('id',String(64),primary_key=True),
     Column('available',BigInteger,nullable=False,server_default='0'),Column('held',BigInteger,nullable=False,server_default='0'),
     Column('last_dispatch',BigInteger,nullable=False,server_default='0'),
+    Column('blocked',Boolean,nullable=False,server_default='false'),Column('batch_limit',Integer,nullable=True),
+    CheckConstraint('batch_limit BETWEEN 1 AND 5',name='account_batch_limit'),
     CheckConstraint("id ~ '^test-[A-Za-z0-9]{1,59}$'"),CheckConstraint('available>=0'),CheckConstraint('held>=0'))
 settings=Table('settings',metadata,Column('key',String(32),primary_key=True),Column('value',Integer,nullable=False))
 batches=Table('batches',metadata,Column('id',String(32),primary_key=True),Column('account_id',ForeignKey('accounts.id'),nullable=False),

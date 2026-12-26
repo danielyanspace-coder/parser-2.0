@@ -15,3 +15,7 @@
 ### Локальный мониторинг и защита
 
 См. [SAFETY_REPORT.md](stack/SAFETY_REPORT.md): heartbeat, Prometheus, TTL, privacy аудита и транзакционный kill switch закрытого fixture-стенда. Реальных внешних каналов/интеграций нет.
+
+### Ограничительные настройки QA и аккаунты
+
+Добавлены блокировка/разблокировка, ограничение размера пакета, maintenance, ограничение running (не более 2), пагинация и аудит. Проверка восстановления disposable DB через pg_dump/pg_restore. 40 backend, 32 core, 2 frontend tests OK, Playwright E2E OK. [Отчёт и ограничения](stack/ACCOUNT_CONTROLS_REPORT.md).

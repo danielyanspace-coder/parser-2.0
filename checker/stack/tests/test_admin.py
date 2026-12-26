@@ -27,7 +27,7 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.controls=Controls(self.redis,self.streams.prefix)
         self.users={role:User(role,role,self.ph,base64.b32encode(secrets.token_bytes(20)).decode()) for role in ('viewer','admin','superadmin')}
         async with self.store.engine.begin() as c:
-            await execute(c,'TRUNCATE admin_audit,outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE'); await execute(c,"UPDATE settings SET value=CASE WHEN key='price' THEN 20 ELSE 0 END")
+            await execute(c,'TRUNCATE admin_audit,outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE'); await execute(c,"UPDATE settings SET value=CASE key WHEN 'price' THEN 20 WHEN 'max_batch' THEN 5 WHEN 'max_running' THEN 2 ELSE 0 END")
         app.state.store=self.store; app.state.redis=self.redis; app.state.streams=self.streams; app.state.controls=self.controls; app.state.admin=Auth(self.store,self.redis,AdminConfig(self.users,'http://testserver',False))
         self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://testserver')
         self.addAsyncCleanup(self.cleanup)
@@ -96,3 +96,54 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.store.settings())['paused'],1)
         response=await self.client.post('/admin/api/settings/emergency-stop',json={'reason':'123456789012'*30},headers=headers)
         self.assertEqual(response.status_code,422); self.assertNotIn('123456789012',response.text)
+
+    async def test_block_controls_existing_work_and_pagination(self):
+        from checker.core import InvalidRequest
+        from checker.providers import Status
+        account='test-controls'
+        await self.store.credit(account,1000,'seed-controls')
+        b=await self.store.submit(account,'before',['fixture-alpha'])
+        viewer=await self.login('viewer')
+        path=f'/admin/api/users/{account}/controls'
+        self.assertEqual((await self.client.patch(path,json={'blocked':True,'reason':'test restriction'},headers={'x-csrf-token':viewer['csrf']})).status_code,403)
+        a=await self.login('admin'); headers={'x-csrf-token':a['csrf']}
+        self.assertEqual((await self.client.patch(path,json={'blocked':True,'batch_limit':1,'reason':'test restriction'},headers=headers)).status_code,200)
+        with self.assertRaises(InvalidRequest): await self.store.submit(account,'blocked',['fixture-alpha'])
+        self.assertEqual(await self.store.submit(account,'before',['fixture-alpha']),b)
+        self.assertTrue(await self.store.finish(await self.store.claim(),Status.OK))
+        self.assertEqual((await self.store.report(account,b))['complete'],1)
+        self.assertEqual((await self.client.patch(path,json={'blocked':False,'batch_limit':1,'reason':'test release'},headers=headers)).status_code,200)
+        with self.assertRaises(InvalidRequest): await self.store.submit(account,'large',['fixture-alpha','fixture-beta'])
+        for i in range(6):
+            await self.store.submit(account,f'page-{i}',['fixture-alpha'])
+            await self.store.finish(await self.store.claim(),Status.OK)
+        for i in range(51): await self.store.credit(account,1,f'pagecredit-{i}')
+        p=f'/admin/api/users/{account}'
+        first=(await self.client.get(p)).json(); second=(await self.client.get(p+'?ledger_page=1&history_page=1')).json()
+        self.assertTrue(first['ledger_has_next']);self.assertTrue(first['history']['has_next'])
+        self.assertEqual(len(first['ledger']),50);self.assertEqual(len(second['history']['items']),2)
+        self.assertFalse(set(x['id'] for x in first['history']['items']) & set(x['id'] for x in second['history']['items']))
+        audit=(await self.client.get('/admin/api/audit')).json()['items']
+        self.assertEqual(sum(r['action']=='account.controls' for r in audit),2)
+        self.assertEqual(await self.store.audit(),{'ledger_mismatches':0,'hold_mismatches':0})
+
+    async def test_restrictive_hot_settings(self):
+        from checker.core import InvalidRequest
+        from checker.providers import Status
+        a=await self.login('admin'); headers={'x-csrf-token':a['csrf']}
+        await self.store.credit('test-a',100,'seed-a');await self.store.credit('test-b',100,'seed-b')
+        await self.store.submit('test-a','accepted',['fixture-alpha'])
+        self.assertEqual((await self.controls.cached_settings(self.store))['max_batch'],5)
+        path='/admin/api/settings'
+        res=await self.client.patch(path,json={'maintenance':True,'max_batch':1,'max_running':1,'reason':'restrictive QA setting'},headers=headers)
+        self.assertEqual(res.status_code,200,res.text)
+        self.assertEqual((await self.controls.cached_settings(self.store))['max_batch'],1)
+        with self.assertRaises(InvalidRequest): await self.store.submit('test-b','maintenance',['fixture-alpha'])
+        claim=await self.store.claim();self.assertIsNotNone(claim)
+        self.assertEqual((await self.client.patch(path,json={'maintenance':False,'reason':'resume admission'},headers=headers)).status_code,200)
+        with self.assertRaises(InvalidRequest): await self.store.submit('test-b','too-large',['fixture-alpha','fixture-beta'])
+        await self.store.submit('test-b','small',['fixture-alpha']);self.assertIsNone(await self.store.claim())
+        await self.store.finish(claim,Status.OK);self.assertIsNotNone(await self.store.claim())
+        self.assertEqual((await self.client.patch(path,json={'max_running':3,'reason':'invalid limit'},headers=headers)).status_code,422)
+        records=(await self.client.get('/admin/api/audit')).json()['items']
+        self.assertTrue(any(x['action']=='settings.change' and x['target']=='max_batch:5->1' for x in records))

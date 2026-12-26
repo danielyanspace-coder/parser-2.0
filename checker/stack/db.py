@@ -54,7 +54,7 @@ class PGStore:
         async with self.engine.begin() as c:
             # Admission cap across processes. Account lock serializes concurrent holds.
             await execute(c,'SELECT pg_advisory_xact_lock(8101)')
-            account=await one(c,'SELECT id FROM accounts WHERE id=:a FOR UPDATE',a=a)
+            account=await one(c,'SELECT id,blocked,batch_limit FROM accounts WHERE id=:a FOR UPDATE',a=a)
             if not account: raise InsufficientCredits('account absent')
             prior=await one(c,'SELECT id FROM batches WHERE account_id=:a AND request_key=:k',a=a,k=key)
             if prior:
@@ -62,7 +62,9 @@ class PGStore:
                 if [r['fixture'] for r in existing]!=fixtures: raise Conflict('idempotency mismatch')
                 return prior['id']
             s={r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings')}
-            if s['paused'] or s.get('emergency'): raise InvalidRequest('queue paused')
+            if account['blocked']: raise InvalidRequest('fixture account blocked')
+            if s['paused'] or s.get('emergency') or s['maintenance']: raise InvalidRequest('queue paused or under maintenance')
+            if len(fixtures)>min(s['max_batch'],account['batch_limit'] or 5): raise InvalidRequest('fixture batch limit exceeded')
             active=await one(c,"SELECT count(*) AS n FROM tasks WHERE state<>'done'")
             if active['n']+len(fixtures)>CAPACITY: raise InvalidRequest('test queue capacity reached')
             b=uuid.uuid4().hex; p=s['price']; await self._entry(c,a,'hold:'+b,'hold',-p*len(fixtures),p*len(fixtures),'batch reservation')
@@ -75,6 +77,9 @@ class PGStore:
         async with self.engine.begin() as c:
             await execute(c,'SELECT pg_advisory_xact_lock(8102)')
             if (await one(c,"SELECT COALESCE(max(value),0) AS value FROM settings WHERE key IN ('paused','emergency')"))['value']: return None
+            ceiling=await one(c,"SELECT value FROM settings WHERE key='max_running'")
+            running=await one(c,"SELECT count(*) n FROM tasks WHERE state='running'")
+            if running['n']>=ceiling['value']: return None
             # At most one active fixture per account. Oldest dispatch first; deterministic tie-break.
             row=await one(c,"""SELECT t.id,t.fixture,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id JOIN accounts a ON a.id=b.account_id
               WHERE t.state='queued' AND NOT EXISTS (SELECT 1 FROM tasks x JOIN batches y ON y.id=x.batch_id WHERE y.account_id=b.account_id AND x.state='running')

@@ -69,3 +69,7 @@ RESTART_VERIFY recovered=1 completed=1 hold=0 ledger_mismatches=0 after actual P
 ### Мониторинг и защита (26.12.2026)
 
 38 stack tests OK, 32 core/bot tests OK, 2 frontend smoke tests OK, Playwright E2E OK; подробные команды, замеры, повтор целевого unit и ограничения — [SAFETY_REPORT.md](SAFETY_REPORT.md).
+
+### Ограничительные настройки QA и аккаунты
+
+Добавлены блокировка/разблокировка, ограничение размера пакета, maintenance, ограничение running (не более 2), пагинация и аудит. Проверка восстановления disposable DB через pg_dump/pg_restore. 40 backend, 32 core, 2 frontend tests OK, Playwright E2E OK. [Отчёт и ограничения](ACCOUNT_CONTROLS_REPORT.md).

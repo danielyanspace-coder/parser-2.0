@@ -23,7 +23,7 @@ fi
 python -m unittest discover -s checker/stack/tests -v
 
 # Test real server downtime separately after the suite; reset only disposable DB.
-"$PG_BIN/psql" -h 127.0.0.1 -p 55439 -U fixture_test -d checker_test -v ON_ERROR_STOP=1 -c "TRUNCATE outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE; UPDATE settings SET value=CASE WHEN key='price' THEN 20 ELSE 0 END;"
+"$PG_BIN/psql" -h 127.0.0.1 -p 55439 -U fixture_test -d checker_test -v ON_ERROR_STOP=1 -c "TRUNCATE outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE; UPDATE settings SET value=CASE key WHEN 'price' THEN 20 WHEN 'max_batch' THEN 5 WHEN 'max_running' THEN 2 ELSE 0 END;"
 python -m checker.stack.tests.restart_probe prepare
 kill "$PG_PID"; wait "$PG_PID"; PG_PID=
 kill "$REDIS_PID"; wait "$REDIS_PID"; REDIS_PID=
@@ -32,6 +32,14 @@ sleep 1
 "$REDIS_BIN" --bind 127.0.0.1 --port 56389 --save '' --appendonly no --protected-mode yes > "$ROOT/redis-restart.log" 2>&1 & REDIS_PID=$!
 for i in 1 2 3 4 5; do "$PG_BIN/pg_isready" -h 127.0.0.1 -p 55439 -U fixture_test && break; sleep 1; done
 python -m checker.stack.tests.restart_probe verify
+# Test-only archive of the disposable fixture database, restored into a separate temporary database.
+# The cleanup trap removes both databases and archive; no production backup is created.
+"$PG_BIN/pg_dump" -h 127.0.0.1 -p 55439 -U fixture_test -Fc -f "$ROOT/fixture.dump" checker_test
+"$PG_BIN/createdb" -h 127.0.0.1 -p 55439 -U fixture_test checker_restore_test
+"$PG_BIN/pg_restore" -h 127.0.0.1 -p 55439 -U fixture_test --exit-on-error -d checker_restore_test "$ROOT/fixture.dump"
+restored=$("$PG_BIN/psql" -h 127.0.0.1 -p 55439 -U fixture_test -d checker_restore_test -At -v ON_ERROR_STOP=1 -c "SELECT count(*) FROM accounts a WHERE a.id='test-restartprobe' AND a.available=0 AND a.held=0 AND a.available=(SELECT sum(available_delta) FROM ledger WHERE account_id=a.id) AND a.held=(SELECT sum(held_delta) FROM ledger WHERE account_id=a.id) AND EXISTS(SELECT 1 FROM batches b JOIN tasks t ON t.batch_id=b.id WHERE b.account_id=a.id AND t.result='OK');")
+test "$restored" = 1
+echo 'BACKUP_RESTORE_OK fixture ledger, balance, task verified in separate disposable database'
 if [ "${CHECKER_RUN_BROWSER:-0}" = 1 ]; then
   python -m checker.stack.admin.e2e
 fi

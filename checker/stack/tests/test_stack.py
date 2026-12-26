@@ -27,7 +27,7 @@ class StackTests(unittest.IsolatedAsyncioTestCase):
         self.controls=Controls(self.redis,self.streams.prefix)
         async with self.store.engine.begin() as c:
             await execute(c,'TRUNCATE outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE')
-            await execute(c,"UPDATE settings SET value=CASE WHEN key='price' THEN 20 ELSE 0 END")
+            await execute(c,"UPDATE settings SET value=CASE key WHEN 'price' THEN 20 WHEN 'max_batch' THEN 5 WHEN 'max_running' THEN 2 ELSE 0 END")
         self.addAsyncCleanup(self.cleanup)
     async def cleanup(self):
         keys=[key async for key in self.redis.scan_iter(match=self.streams.prefix+':*')]

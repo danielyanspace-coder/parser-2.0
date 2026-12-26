@@ -57,3 +57,7 @@ This stack is explicitly constrained to fixture QA, not hardened for public prod
 ### Мониторинг и privacy
 
 [SAFETY_REPORT.md](SAFETY_REPORT.md) — локальные alerts, heartbeat, метрики, TTL, маскирование и аварийная остановка QA-очереди.
+
+### Ограничительные настройки QA и аккаунты
+
+Добавлены блокировка/разблокировка, ограничение размера пакета, maintenance, ограничение running (не более 2), пагинация и аудит. Проверка восстановления disposable DB через pg_dump/pg_restore. 40 backend, 32 core, 2 frontend tests OK, Playwright E2E OK. [Отчёт и ограничения](ACCOUNT_CONTROLS_REPORT.md).
