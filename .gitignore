@@ -1,22 +1,6 @@
-# Android / Gradle build artifacts
-.gradle/
-build/
-app/build/
-local.properties
-*.apk
-*.aab
-
-# Android SDK (kept outside the repo anyway)
-/android-sdk/
-
-# Node
-node_modules/
-server/data/
-*.log
-
-# OS
-.DS_Store
-
-# Published APKs for OTA (tracked so the server can get them via git pull)
-!releases/
-!releases/*.apk
+.env
+__pycache__/
+data/
+*.db
+*.db-wal
+*.db-shm
