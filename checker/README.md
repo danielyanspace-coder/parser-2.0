@@ -24,3 +24,7 @@ python3.12 -m checker.benchmark
 ## PostgreSQL / Redis
 
 [stack/README.md](stack/README.md) — независимый интеграционный стек для того же закрытого QA-каталога. Содержит Alembic, asyncpg, Redis Streams/outbox, отдельный fixture worker, минимальный API и Compose для тестовых сервисов. Фактические тесты: [stack/TEST_REPORT.md](stack/TEST_REPORT.md). SQLite-демо остаётся доступным; перенос реальных данных и публичный production не выполнены.
+
+## Локальный Playwright fixture
+
+[browser_lab/README.md](browser_lab/README.md): opt-in проверка контракта на собственной статической HTML, с отключёнными сетевыми запросами и отказом при challenge. Не подключается к runtime. [Фактические тесты](browser_lab/TEST_REPORT.md).

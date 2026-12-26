@@ -46,3 +46,7 @@
 ## Дополнение: закрытая QA-веб-консоль
 
 FastAPI auth TOTP/RBAC, Redis session/limiter/CSRF, PG audit, React+TS/Vite: обзор, тестовые аккаунты/ledger, цена/pause, статусы поставщика/CAPTCHA/уведомлений. Только синтетическая инфраструктура, нет реальных платежей и внешней автоматизации. Подробные ограничения, запуск и реальные тесты: [admin/README.md](stack/admin/README.md), [admin/TEST_REPORT.md](stack/admin/TEST_REPORT.md).
+
+## Дополнение: локальные Playwright fixture-тесты
+
+Добавлен opt-in `browser_lab/`, строго собственная фиксированная HTML-страница, три синтетических статуса, challenge stop, timeout/malformed, закрытие контекста. Промышленный BrowserProvider, внешний provider_config, прокси/fingerprint и RuCaptcha не реализованы, заглушки не менялись. [Фактические тесты](browser_lab/TEST_REPORT.md), [запуск и границы](browser_lab/README.md).

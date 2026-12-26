@@ -9,3 +9,5 @@
 Создан offline invoice-state lab для `checker_test`; 12 новых проверок + 42 прежних пройдены, реальные платежи и webhook-маршруты не добавлены. [Отчёт](stack/invoice_lab/TEST_REPORT.md).
 
 Добавлена закрытая QA-веб-консоль: 9 новых backend, 2 frontend smoke теста, 1 реальный Playwright E2E пройдены; 54 прежних Python теста тоже прошли. [Отчёт](stack/admin/TEST_REPORT.md).
+
+Локальная Playwright fixture-проверка: 8 новых тестов пройдены (включая реальные Chromium сценарии), 32 прежних SQLite/Aiogram пройдены. Промышленный BrowserProvider и RuCaptcha остаются отключёнными. [Отчёт](browser_lab/TEST_REPORT.md).

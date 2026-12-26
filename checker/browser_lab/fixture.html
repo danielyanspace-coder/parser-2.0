@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>Local fixture test (synthetic only)</title>
+</head>
+<body>
+<h1>Local fixture test</h1>
+<form id="fixture-form">
+  <label for="fixture">Synthetic scenario</label>
+  <select id="fixture" required>
+    <option value="fixture-alpha">Alpha</option>
+    <option value="fixture-beta">Beta</option>
+    <option value="fixture-gamma">Gamma</option>
+    <option value="fixture-delta">Delta</option>
+    <option value="fixture-epsilon">Epsilon</option>
+  </select>
+  <div id="challenge-marker" hidden>Simulated challenge; stop here.</div>
+  <button id="run" type="submit">Run local scenario</button>
+</form>
+<output id="result" hidden></output>
+<script>
+'use strict';
+const scenarios = Object.freeze({'fixture-alpha':'OK','fixture-beta':'RISK','fixture-gamma':'UNAVAILABLE','fixture-delta':'OK','fixture-epsilon':'OK'});
+document.getElementById('fixture-form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (!document.getElementById('challenge-marker').hidden) return;
+  if (document.body.dataset.testMode === 'timeout') return;
+  const result = document.getElementById('result');
+  result.textContent = document.body.dataset.testMode === 'malformed' ? 'INVALID_FIXTURE_RESULT' : scenarios[document.getElementById('fixture').value];
+  result.hidden = false;
+});
+</script>
+</body>
+</html>

@@ -56,3 +56,7 @@ Telegram/React/PostgreSQL/Redis/ARQ/Docker/Nginx/e2e UI — отсутствуе
 ## QA веб-консоль
 
 [stack/admin/TEST_REPORT.md](stack/admin/TEST_REPORT.md): 63 Python tests, 2 Vitest smoke, TypeScript/Vite build и реальный Playwright E2E прошли. Compose не запускался.
+
+## Local Playwright fixture tests
+
+[browser_lab/TEST_REPORT.md](browser_lab/TEST_REPORT.md): 8 новых тестов (2 реальные Chromium), 32 прежних SQLite/Aiogram пройдены. Внешний провайдер/CAPTCHA API не реализованы и не запускались. PG/Redis/админка не менялись на этом этапе.
