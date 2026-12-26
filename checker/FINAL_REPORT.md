@@ -42,3 +42,7 @@
 ## Дополнение: локальная симуляция инвойсов
 
 Добавлены миграция 0002, mock HTTP источник и QA-проверки состояния, подписанных тестовых событий, идемпотентного начисления тестовых единиц, сверки и локальных notices. Код закрыт на одноразовую БД `checker_test`, не подключён к рабочему боту/API. Реальные CryptoBot/Heleket и приём денег не реализованы. [README](stack/invoice_lab/README.md), [TEST_REPORT](stack/invoice_lab/TEST_REPORT.md).
+
+## Дополнение: закрытая QA-веб-консоль
+
+FastAPI auth TOTP/RBAC, Redis session/limiter/CSRF, PG audit, React+TS/Vite: обзор, тестовые аккаунты/ledger, цена/pause, статусы поставщика/CAPTCHA/уведомлений. Только синтетическая инфраструктура, нет реальных платежей и внешней автоматизации. Подробные ограничения, запуск и реальные тесты: [admin/README.md](stack/admin/README.md), [admin/TEST_REPORT.md](stack/admin/TEST_REPORT.md).

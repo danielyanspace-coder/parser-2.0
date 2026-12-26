@@ -35,3 +35,7 @@ lab_events=Table('lab_events',metadata,Column('id',String(32),primary_key=True),
     Column('digest',String(64),nullable=False),Column('outcome',String(24),nullable=False),Column('created',BigInteger,nullable=False))
 lab_notices=Table('lab_notices',metadata,Column('invoice_id',ForeignKey('lab_invoices.id'),primary_key=True),Column('kind',String(24),primary_key=True),
     Column('sent',Boolean,nullable=False,server_default='false'),Column('created',BigInteger,nullable=False),CheckConstraint("kind IN ('credited','discrepancy')"))
+
+admin_audit=Table('admin_audit',metadata,Column('id',BigInteger,primary_key=True,autoincrement=True),Column('actor',String(64),nullable=False),
+    Column('role',String(16),nullable=False),Column('action',String(48),nullable=False),Column('target',String(128),nullable=False),
+    Column('reason',String(240),nullable=False),Column('ip',String(64),nullable=False),Column('outcome',String(24),nullable=False),Column('created',BigInteger,nullable=False))

@@ -15,6 +15,11 @@ for i in 1 2 3 4 5; do "$PG_BIN/pg_isready" -h 127.0.0.1 -p 55439 -U fixture_tes
 export CHECKER_TEST_PG_URL=postgresql+asyncpg://fixture_test@127.0.0.1:55439/checker_test
 export CHECKER_TEST_REDIS_URL=redis://127.0.0.1:56389/0
 export CHECKER_RUN_DESTRUCTIVE_TESTS=1
+if [ "${CHECKER_BROWSER_ONLY:-0}" = 1 ]; then
+  CHECKER_PG_URL="$CHECKER_TEST_PG_URL" python -m alembic -c checker/stack/alembic.ini upgrade head
+  python -m checker.stack.admin.e2e
+  exit
+fi
 python -m unittest discover -s checker/stack/tests -v
 
 # Test real server downtime separately after the suite; reset only disposable DB.
@@ -27,3 +32,6 @@ sleep 1
 "$REDIS_BIN" --bind 127.0.0.1 --port 56389 --save '' --appendonly no --protected-mode yes > "$ROOT/redis-restart.log" 2>&1 & REDIS_PID=$!
 for i in 1 2 3 4 5; do "$PG_BIN/pg_isready" -h 127.0.0.1 -p 55439 -U fixture_test && break; sleep 1; done
 python -m checker.stack.tests.restart_probe verify
+if [ "${CHECKER_RUN_BROWSER:-0}" = 1 ]; then
+  python -m checker.stack.admin.e2e
+fi

@@ -52,3 +52,7 @@ Telegram/React/PostgreSQL/Redis/ARQ/Docker/Nginx/e2e UI — отсутствуе
 ## Локальная QA-симуляция инвойсов
 
 [stack/invoice_lab/TEST_REPORT.md](stack/invoice_lab/TEST_REPORT.md): 12 новых проверок mock HTTP + disposable PostgreSQL; ранее существующие 10 PG/Redis и 32 SQLite/Aiogram теста прошли. Реальные CryptoBot/Heleket не реализованы, не запускались (нет ключей). В рабочее приложение новые денежные маршруты не добавлены.
+
+## QA веб-консоль
+
+[stack/admin/TEST_REPORT.md](stack/admin/TEST_REPORT.md): 63 Python tests, 2 Vitest smoke, TypeScript/Vite build и реальный Playwright E2E прошли. Compose не запускался.

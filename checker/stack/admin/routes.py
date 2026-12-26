@@ -1,0 +1,153 @@
+from fastapi import APIRouter,Request,Response,HTTPException,Query
+from pydantic import BaseModel,Field,ConfigDict
+from datetime import datetime,timezone
+import csv,io,re
+from ...core import InvalidRequest,InsufficientCredits,Conflict,Store
+from ..db import execute,one,rows,now
+from .auth import COOKIE,TTL,audit,ip
+
+router=APIRouter(prefix='/admin/api',tags=['fixture-admin'])
+
+def auth(request):
+    a=getattr(request.app.state,'admin',None)
+    if a is None: raise HTTPException(404,'private admin disabled')
+    return a
+
+def require_reason(value):
+    value=value.strip()
+    if len(value)<3: raise HTTPException(422,'reason required')
+    return value
+
+class Strict(BaseModel): model_config=ConfigDict(extra='forbid',strict=True)
+class Login(Strict):
+    name:str=Field(pattern=r'^[a-z0-9_-]{1,32}$')
+    password:str=Field(min_length=1,max_length=256)
+    code:str=Field(pattern=r'^[0-9]{6}$')
+class SettingsPatch(Strict):
+    price:int|None=Field(default=None,ge=1,le=10000)
+    paused:bool|None=None
+    reason:str=Field(min_length=3,max_length=240)
+class Adjustment(Strict):
+    units:int=Field(ge=-100,le=100)
+    request_key:str=Field(pattern=r'^[0-9a-f]{32}$')
+    reason:str=Field(min_length=3,max_length=240)
+
+@router.post('/login')
+async def login(data:Login,request:Request,response:Response):
+    a=auth(request); token,s=await a.login(request,data.name,data.password,data.code)
+    response.set_cookie(COOKIE,token,max_age=TTL,httponly=True,secure=a.cfg.secure,samesite='strict',path='/admin/api')
+    return s
+@router.get('/session')
+async def session(request:Request): return await auth(request).session(request)
+@router.post('/logout')
+async def logout(request:Request,response:Response):
+    a=auth(request); s=await a.session(request,write=True); await a.logout(request,s); response.delete_cookie(COOKIE,path='/admin/api',secure=a.cfg.secure,httponly=True,samesite='strict'); return {'ok':True}
+
+@router.get('/dashboard')
+async def dashboard(request:Request):
+    a=auth(request); await a.session(request); store=a.store; t=now(); day=86400000
+    async with store.engine.connect() as c:
+        users=await one(c,"""WITH joined AS (SELECT a.id,min(l.created) created FROM accounts a LEFT JOIN ledger l ON l.account_id=a.id GROUP BY a.id)
+          SELECT count(*) total,count(*) FILTER(WHERE created>=:d) AS "day",count(*) FILTER(WHERE created>=:w) AS "week",count(*) FILTER(WHERE created>=:m) AS "month",
+          (SELECT count(DISTINCT account_id) FROM batches WHERE created>=:d) active FROM joined""",d=t-day,w=t-7*day,m=t-30*day)
+        tasks=await one(c,"SELECT count(*) total,count(*) FILTER(WHERE result IN ('OK','RISK')) successful,count(*) FILTER(WHERE result='UNAVAILABLE') unsuccessful,avg(t.finished-b.created) FILTER(WHERE t.finished IS NOT NULL) mean_ms FROM tasks t JOIN batches b ON b.id=t.batch_id")
+        finance=await one(c,"SELECT COALESCE(sum(available_delta) FILTER(WHERE kind='test_credit'),0) credits,COALESCE(-sum(held_delta) FILTER(WHERE kind='capture'),0) consumed,COALESCE(sum(available_delta) FILTER(WHERE kind='release'),0) released FROM ledger")
+        trend=await rows(c,'''SELECT to_char(to_timestamp(b.created / 1000.0) AT TIME ZONE 'UTC','YYYY-MM-DD') AS "day",count(*) total,count(*) FILTER(WHERE t.result IN ('OK','RISK')) successful FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE b.created>=:w GROUP BY "day" ORDER BY "day"''',w=t-7*day)
+    streams=request.app.state.streams; await streams.setup(); redis=await a.redis.ping()
+    return {'users':dict(users),'tasks':dict(tasks),'finance':dict(finance),'queue':await store.metrics(),'streams':await streams.metrics(),'trend':trend,'infra':{'postgres':'ok','redis':'ok' if redis else 'unknown','workers':'not_instrumented'},'mode':'fixture-only'}
+
+@router.get('/users')
+async def users(request:Request,q:str=Query('',max_length=64),page:int=Query(0,ge=0,le=1000)):
+    a=auth(request); await a.session(request)
+    if q and not re.fullmatch(r'[a-zA-Z0-9-]+',q): raise HTTPException(422,'only fixture identity')
+    async with a.store.engine.connect() as c:
+        records=await rows(c,"SELECT id,available,held FROM accounts WHERE id LIKE :q ORDER BY id LIMIT 21 OFFSET :off",q=q+'%',off=20*page)
+    return {'items':records[:20],'has_next':len(records)>20,'page':page}
+
+@router.get('/users/{account}')
+async def user_detail(account:str,request:Request):
+    a=auth(request); await a.session(request)
+    try: Store._account(account)
+    except InvalidRequest: raise HTTPException(404,'fixture account not found') from None
+    async with a.store.engine.connect() as c:
+        row=await one(c,'SELECT id,available,held FROM accounts WHERE id=:a',a=account)
+        if row is None: raise HTTPException(404,'fixture account not found')
+        ledger=await rows(c,'SELECT kind,available_delta,held_delta,reason,created FROM ledger WHERE account_id=:a ORDER BY id DESC LIMIT 50',a=account)
+    return {'account':dict(row),'ledger':ledger,'history':await a.store.history(account)}
+
+@router.post('/users/{account}/adjust')
+async def adjust(account:str,data:Adjustment,request:Request):
+    a=auth(request); s=await a.session(request,'superadmin',write=True); why=require_reason(data.reason)
+    if not data.units: raise HTTPException(422,'nonzero test adjustment required')
+    try: Store._account(account)
+    except InvalidRequest: raise HTTPException(404,'fixture account not found') from None
+    try:
+        async with a.store.engine.begin() as c:
+            if not await one(c,'SELECT id FROM accounts WHERE id=:a FOR UPDATE',a=account): raise HTTPException(404,'fixture account not found')
+            changed=await a.store._entry(c,account,'admin-adjust:'+data.request_key,'admin_adjust',data.units,0,why)
+            await audit(c,s['name'],s['role'],'test_adjust',f'{account}:{data.units:+d}',why,ip(request),'ok' if changed else 'duplicate')
+    except (Conflict,InsufficientCredits): raise HTTPException(409,'conflict or insufficient test credits') from None
+    return {'changed':changed,'balance':await a.store.balance(account)}
+
+@router.get('/settings')
+async def settings(request:Request):
+    a=auth(request); await a.session(request); return await a.store.settings()
+@router.patch('/settings')
+async def patch_settings(data:SettingsPatch,request:Request):
+    a=auth(request); s=await a.session(request,'admin',write=True); why=require_reason(data.reason)
+    if data.price is None and data.paused is None: raise HTTPException(422,'no settings changed')
+    async with a.store.engine.begin() as c:
+        previous={r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings ORDER BY key FOR UPDATE')}
+        if data.price is not None: await execute(c,"UPDATE settings SET value=:v WHERE key='price'",v=data.price)
+        if data.paused is not None: await execute(c,"UPDATE settings SET value=:v WHERE key='paused'",v=int(data.paused))
+        target=f"price:{previous['price']}->{data.price if data.price is not None else previous['price']}; pause:{previous['paused']}->{int(data.paused) if data.paused is not None else previous['paused']}"
+        await audit(c,s['name'],s['role'],'settings.change',target,why,ip(request))
+    await a.redis.delete(request.app.state.controls.prefix+':settings'); return await a.store.settings()
+
+@router.get('/finance')
+async def finance(request:Request,kind:str=Query('',max_length=24),page:int=Query(0,ge=0,le=1000)):
+    a=auth(request); await a.session(request)
+    if kind not in ('','test_credit','hold','capture','release','admin_adjust'): raise HTTPException(422,'invalid kind')
+    async with a.store.engine.connect() as c:
+        records=await rows(c,"SELECT id,account_id,kind,available_delta,held_delta,reason,created FROM ledger WHERE (:k='' OR kind=:k) ORDER BY id DESC LIMIT 51 OFFSET :off",k=kind,off=page*50)
+    return {'items':records[:50],'has_next':len(records)>50,'audit':await a.store.audit(),'currency':'test credits only'}
+@router.get('/finance/export')
+async def export(request:Request):
+    a=auth(request); s=await a.session(request,'admin')
+    async with a.store.engine.begin() as c:
+        records=await rows(c,'SELECT id,account_id,kind,available_delta,held_delta,reason,created FROM ledger ORDER BY id DESC LIMIT 5000')
+        await audit(c,s['name'],s['role'],'finance.export','test ledger','CSV export',ip(request))
+    buf=io.StringIO(); w=csv.writer(buf); cols=['id','account_id','kind','available_delta','held_delta','reason','created']; w.writerow(cols)
+    def escape(x): return "'"+x if isinstance(x,str) and x.lstrip().startswith(('=','+','-','@','\t','\r','\n')) else x
+    for r in records: w.writerow([escape(r[k]) for k in cols])
+    return Response(buf.getvalue(),media_type='text/csv',headers={'Content-Disposition':'attachment; filename="fixture-ledger.csv"'})
+@router.get('/provider')
+async def provider(request:Request):
+    a=auth(request); await a.session(request)
+    import os
+    mode=os.getenv('CHECKER_MODE','stub')
+    return {'mode':mode if mode in ('stub','mock') else 'disabled','external':False,'fixture_catalogue':5,'configuration':'disabled'}
+@router.get('/captcha')
+async def captcha(request:Request):
+    a=auth(request); await a.session(request); return {'status':'disabled','solved':None,'errors':None,'cost':None}
+@router.get('/notifications')
+async def notifications(request:Request):
+    a=auth(request); await a.session(request); return {'status':'not_connected','items':[]}
+@router.get('/audit')
+async def audit_log(request:Request,page:int=Query(0,ge=0,le=1000)):
+    a=auth(request); await a.session(request,'admin')
+    async with a.store.engine.connect() as c: r=await rows(c,'SELECT * FROM admin_audit ORDER BY id DESC LIMIT 51 OFFSET :off',off=page*50)
+    return {'items':r[:50],'has_next':len(r)>50}
+
+class Reason(Strict): reason:str=Field(min_length=3,max_length=240)
+@router.post('/provider/test')
+async def provider_test(data:Reason,request:Request):
+    import os
+    from ...providers import MockProvider,StubProvider,CheckContext
+    a=auth(request); s=await a.session(request,'admin',write=True); why=require_reason(data.reason)
+    mode=os.getenv('CHECKER_MODE','stub')
+    if mode not in ('stub','mock'): raise HTTPException(409,'only local fixture providers are supported')
+    p=MockProvider() if mode=='mock' else StubProvider()
+    r=await p.check('fixture-alpha',CheckContext(0)); healthy=await p.healthcheck()
+    async with a.store.engine.begin() as c: await audit(c,s['name'],s['role'],'provider.fixture_test',mode,why,ip(request))
+    return {'mode':mode,'status':r.status,'healthy':healthy,'duration_ms':r.duration_ms,'fixture_only':True}

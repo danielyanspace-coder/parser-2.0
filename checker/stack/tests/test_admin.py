@@ -1,0 +1,78 @@
+import asyncio,base64,os,secrets,time,unittest,uuid
+from unittest.mock import patch
+import httpx
+from redis.asyncio import Redis
+from checker.stack.api import app
+from checker.stack.db import PGStore,execute
+from checker.stack.settings import Controls
+from checker.stack.streams import Streams
+from checker.stack.admin.auth import Auth,AdminConfig,User,password_hash,verify_password,totp_code
+from test_stack import URL,REDIS,ENABLED,migration
+
+class AuthUnit(unittest.TestCase):
+    def test_rfc_totp_vector(self): self.assertEqual(totp_code('GEZDGNBVGY3TQOJQGEZDGNBVGY3TQOJQ',1,8),'94287082')
+    def test_password_hash(self):
+        x=password_hash('private synthetic key'); self.assertTrue(verify_password(x,'private synthetic key')); self.assertFalse(verify_password(x,'incorrect'))
+    def test_admin_disabled_by_default(self):
+        with patch.dict(os.environ,{'CHECKER_ADMIN_USERS_JSON':''}): self.assertIsNone(AdminConfig.from_env())
+
+@unittest.skipUnless(ENABLED,'disposable PostgreSQL/Redis test services not configured')
+class AdminTests(unittest.IsolatedAsyncioTestCase):
+    @classmethod
+    def setUpClass(cls):
+        migration('upgrade','head'); cls.ph=password_hash('private-fixture-test-password')
+    async def asyncSetUp(self):
+        self.store=PGStore(URL); self.redis=Redis.from_url(REDIS,decode_responses=True)
+        self.streams=Streams(self.redis,'checker-admin-tests-'+uuid.uuid4().hex); await self.streams.setup()
+        self.controls=Controls(self.redis,self.streams.prefix)
+        self.users={role:User(role,role,self.ph,base64.b32encode(secrets.token_bytes(20)).decode()) for role in ('viewer','admin','superadmin')}
+        async with self.store.engine.begin() as c:
+            await execute(c,'TRUNCATE admin_audit,outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE'); await execute(c,"UPDATE settings SET value=CASE WHEN key='price' THEN 20 ELSE 0 END")
+        app.state.store=self.store; app.state.redis=self.redis; app.state.streams=self.streams; app.state.controls=self.controls; app.state.admin=Auth(self.store,self.redis,AdminConfig(self.users,'http://testserver',False))
+        self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://testserver')
+        self.addAsyncCleanup(self.cleanup)
+    async def cleanup(self):
+        for p in (self.streams.prefix+':*','fixture-admin:*','fixture-admin-auth:*'):
+            keys=[key async for key in self.redis.scan_iter(match=p)]
+            if keys: await self.redis.delete(*keys)
+        await self.client.aclose(); await self.redis.aclose(); await self.store.close()
+    def code(self,role): return totp_code(self.users[role].totp_secret,int(time.time())//30)
+    async def login(self,role):
+        r=await self.client.post('/admin/api/login',json={'name':role,'password':'private-fixture-test-password','code':self.code(role)}); self.assertEqual(r.status_code,200,r.text); return r.json()
+    async def test_login_2fa_and_replay_logout(self):
+        r=await self.client.get('/admin/api/dashboard'); self.assertEqual(r.status_code,401)
+        a=await self.login('viewer'); self.assertEqual(a['role'],'viewer'); self.assertEqual((await self.client.get('/admin/api/session')).status_code,200)
+        repeated=await self.client.post('/admin/api/login',json={'name':'viewer','password':'private-fixture-test-password','code':self.code('viewer')}); self.assertEqual(repeated.status_code,401)
+        r=await self.client.post('/admin/api/logout',headers={'x-csrf-token':a['csrf']}); self.assertEqual(r.status_code,200); self.assertEqual((await self.client.get('/admin/api/session')).status_code,401)
+    async def test_login_rate_limit(self):
+        for _ in range(5):
+            r=await self.client.post('/admin/api/login',json={'name':'viewer','password':'bad','code':'000000'}); self.assertEqual(r.status_code,401)
+        r=await self.client.post('/admin/api/login',json={'name':'viewer','password':'bad','code':'000000'}); self.assertEqual(r.status_code,429)
+    async def test_viewer_read_settings_denied_write(self):
+        a=await self.login('viewer'); self.assertEqual((await self.client.get('/admin/api/settings')).json()['price'],20)
+        self.assertEqual((await self.client.patch('/admin/api/settings',json={'price':31,'reason':'fixture change'},headers={'x-csrf-token':a['csrf']})).status_code,403)
+        self.assertEqual((await self.client.get('/admin/api/audit')).status_code,403); self.assertEqual((await self.client.get('/admin/api/finance/export')).status_code,403)
+        for path in ('dashboard','users','finance','provider','captcha','notifications'):
+            r=await self.client.get('/admin/api/'+path);self.assertEqual(r.status_code,200,(path,r.text));self.assertIn("frame-ancestors 'none'",r.headers['content-security-policy']);self.assertEqual(r.headers['cache-control'],'no-store')
+    async def test_admin_setting_csrf_origin_cache_and_audit(self):
+        a=await self.login('admin'); self.assertEqual((await self.controls.cached_settings(self.store))['price'],20)
+        body={'price':31,'paused':True,'reason':'fixture validation'}
+        self.assertEqual((await self.client.patch('/admin/api/settings',json=body)).status_code,403)
+        self.assertEqual((await self.client.patch('/admin/api/settings',json=body,headers={'origin':'https://external.invalid','x-csrf-token':a['csrf']})).status_code,403)
+        r=await self.client.patch('/admin/api/settings',json=body,headers={'x-csrf-token':a['csrf'],'origin':'http://testserver'}); self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual((await self.controls.cached_settings(self.store))['price'],31); self.assertEqual((await self.store.settings())['paused'],1)
+        audit=(await self.client.get('/admin/api/audit')).json()['items']; self.assertEqual(audit[0]['action'],'settings.change'); self.assertEqual(audit[0]['reason'],'fixture validation'); self.assertEqual(audit[0]['actor'],'admin')
+        self.assertEqual((await self.client.post('/admin/api/provider/test',json={'reason':'fixture check'},headers={'x-csrf-token':a['csrf']})).status_code,200)
+    async def test_adjustment_history_export_and_idempotency(self):
+        await self.store.credit('test-adminfixture',100,'test-seed'); a=await self.login('superadmin'); headers={'x-csrf-token':a['csrf']}
+        body={'units':20,'reason':'=fixture simulation','request_key':uuid.uuid4().hex}
+        p='/admin/api/users/test-adminfixture/adjust'
+        self.assertTrue((await self.client.post(p,json=body,headers=headers)).json()['changed']); self.assertFalse((await self.client.post(p,json=body,headers=headers)).json()['changed'])
+        self.assertEqual(await self.store.balance('test-adminfixture'),{'available':120,'held':0}); self.assertEqual((await self.store.audit())['ledger_mismatches'],0)
+        u=(await self.client.get('/admin/api/users/test-adminfixture')).json(); self.assertEqual(len(u['ledger']),2)
+        self.assertEqual((await self.client.get('/admin/api/users?q=test-admin')).json()['items'][0]['id'],'test-adminfixture')
+        r=await self.client.get('/admin/api/finance/export'); self.assertEqual(r.status_code,200); self.assertIn("'=fixture simulation",r.text)
+        self.assertEqual(len((await self.client.get('/admin/api/finance?kind=admin_adjust')).json()['items']),1)
+    async def test_admin_cannot_adjust_and_disabled_config(self):
+        a=await self.login('admin'); r=await self.client.post('/admin/api/users/test-a/adjust',json={'units':20,'reason':'fixture','request_key':uuid.uuid4().hex},headers={'x-csrf-token':a['csrf']});self.assertEqual(r.status_code,403)
+        app.state.admin=None;self.assertEqual((await self.client.get('/admin/api/settings')).status_code,404)

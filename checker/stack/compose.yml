@@ -43,6 +43,11 @@ services:
     stop_grace_period: 15s
   api:
     <<: *app
+    environment:
+      <<: *env
+      CHECKER_ADMIN_USERS_JSON: ${CHECKER_ADMIN_USERS_JSON:-}
+      CHECKER_ADMIN_ORIGIN: ${CHECKER_ADMIN_ORIGIN:-}
+      CHECKER_ADMIN_INSECURE_LOCAL: ${CHECKER_ADMIN_INSECURE_LOCAL:-0}
     depends_on:
       migrate: {condition: service_completed_successfully}
       redis: {condition: service_healthy}

@@ -49,3 +49,7 @@ This stack is explicitly constrained to fixture QA, not hardened for public prod
 ### Offline invoice-state QA
 
 [invoice_lab/README.md](invoice_lab/README.md) — локальная проверка инвойсоподобных состояний, повторов и сверки на disposable `checker_test`, с MockTransport и тестовыми единицами. Не используется ботом, рабочим API или воркерами; реальные платёжные интеграции отсутствуют.
+
+### Закрытая веб-консоль
+
+[admin/README.md](admin/README.md) — React/TS/Vite + FastAPI для QA-ядра, TOTP/RBAC, настройки, тестовый ledger и аудит. Реальные интеграции отсутствуют. [Фактические тесты](admin/TEST_REPORT.md), включая браузерный E2E.
