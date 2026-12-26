@@ -32,12 +32,21 @@ async def bot_main():
 
 async def monitor_main():
     from .telemetry import Monitor,LocalSink
+    from .notifications import NotificationOutbox,NotificationSink,NotificationDispatcher,TelegramTransport
     store,redis,streams,_=resources(); stop=asyncio.Event(); loop=asyncio.get_running_loop()
     for sig in (signal.SIGINT,signal.SIGTERM): loop.add_signal_handler(sig,stop.set)
+    transport=TelegramTransport.from_env()
     try:
-        monitor=Monitor(store,redis,streams,LocalSink(redis,streams.prefix),retention_days=int(os.getenv('CHECKER_RETENTION_DAYS','90')))
-        await monitor.run(stop)
-    finally: await redis.aclose(); await store.close()
+        box=NotificationOutbox(store)
+        sink=NotificationSink(box,LocalSink(redis,streams.prefix),transport)
+        monitor=Monitor(store,redis,streams,sink,retention_days=int(os.getenv('CHECKER_RETENTION_DAYS','90')))
+        dispatcher=NotificationDispatcher(box,transport,redis,streams.prefix)
+        async with asyncio.TaskGroup() as group:
+            group.create_task(monitor.run(stop))
+            group.create_task(dispatcher.run(stop))
+    finally:
+        if transport: await transport.close()
+        await redis.aclose(); await store.close()
 
 if __name__=='__main__':
     import sys

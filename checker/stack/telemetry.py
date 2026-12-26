@@ -79,8 +79,9 @@ def prometheus(snapshot):
 class LocalSink:
     """Fixed local alert messages; no live Telegram channel or external transport."""
     def __init__(self,redis,prefix): self.redis=redis; self.key=prefix+':local_alerts'
-    async def send(self,event):
+    async def send(self,event,*,day=None):
         try:
+            if day and not await self.redis.set(self.key+':daily:'+day,'1',nx=True,ex=172800): return
             async with self.redis.pipeline(transaction=True) as p:
                 stamp=int(time.time()*1000)
                 p.zadd(self.key,{json.dumps({**asdict(event),'created':stamp},ensure_ascii=False):stamp}); p.zremrangebyscore(self.key,'-inf',stamp-90*86400000); p.zremrangebyrank(self.key,0,-101); p.expire(self.key,90*86400); await p.execute()
@@ -96,23 +97,23 @@ class Monitor:
     async def send(self,event,monotonic=None):
         t=time.monotonic() if monotonic is None else monotonic
         if event.code in self.last and t-self.last[event.code]<300: return False
-        await self.sink.send(event); self.last[event.code]=t; return True
+        result=await self.sink.send(event); self.last[event.code]=t; return result is not False
     async def tick(self,when=None):
         when=when or datetime.now(timezone.utc); today=when.date().isoformat()
+        if hasattr(type(self.sink),'flush'): await self.sink.flush()
         s=await collect(self.store,self.redis,self.streams)
         for event in alerts(s,self.expected_workers): await self.send(event)
         if s['postgres_up'] and self.last_cleanup!=today:
-            try: await self.store.expire_history(self.retention_days); self.last_cleanup=today
+            try:
+                await self.store.expire_history(self.retention_days)
+                # Runtime notification sink additionally removes old terminal rows.
+                if hasattr(type(self.sink),'prune'): await self.sink.prune(int(time.time()*1000)-max(2,self.retention_days)*86400000)
+                self.last_cleanup=today
             except Exception: await self.send(Alert('retention_error','warning','Локальная очистка TTL не завершилась.'))
         if when.hour>=9 and self.last_report!=today:
-            # Persist day marker where possible; report is local best-effort, not a financial statement.
-            key=self.streams.prefix+':report:'+today
-            try: emit=bool(await self.redis.set(key,'1',nx=True,ex=172800))
-            except Exception: emit=True
-            if emit:
-                d=s['db']; f=s['daily']; msg=f"Сводка QA за последние 24ч: завершено {f.get('completed','н/д')}, UNAVAILABLE {f.get('unavailable','н/д')}; очередь сейчас {d.get('queued','н/д')}; тестовые начисления {f.get('credits','н/д')}, списания {f.get('captured','н/д')}, освобождения {f.get('released','н/д')}. Внешние платежи и расходы CAPTCHA отсутствуют."
-                await self.sink.send(Alert('daily_qa_report','info',msg))
-            self.last_report=today
+            d=s['db']; f=s['daily']; msg=f"Сводка QA за последние 24ч: завершено {f.get('completed','н/д')}, UNAVAILABLE {f.get('unavailable','н/д')}; очередь сейчас {d.get('queued','н/д')}; тестовые начисления {f.get('credits','н/д')}, списания {f.get('captured','н/д')}, освобождения {f.get('released','н/д')}. Внешние платежи и расходы CAPTCHA отсутствуют."
+            if await self.sink.send(Alert('daily_qa_report','info',msg),day=today) is not False:
+                self.last_report=today
         return s
     async def run(self,stop):
         while not stop.is_set():

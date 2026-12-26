@@ -6,7 +6,7 @@ class PGTestService(TestService):
     def __init__(self,store,config,stream,controls):
         super().__init__(store,config); self.stream=stream; self.controls=controls
     async def open_account(self,uid):
-        a=self._account(uid); await self.store.credit(a,WELCOME_CREDITS,'welcome-'+a[5:]); return await self.store.balance(a)
+        a=self._account(uid); await self.store.credit(a,WELCOME_CREDITS,'welcome-'+a[5:],welcome=True); return await self.store.balance(a)
     async def balance(self,uid): return await self.store.balance(self._account(uid))
     async def price(self,uid):
         self._account(uid); return (await self.controls.cached_settings(self.store))['price']

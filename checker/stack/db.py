@@ -4,6 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import create_async_engine
 from ..core import Store,InvalidRequest,InsufficientCredits,Conflict,Claim
 from ..providers import FIXTURES,Status
+from .policies import backoff_ms
 
 # Small private QA lab; no open-ended admission or arbitrary payloads.
 CAPACITY=100
@@ -13,17 +14,29 @@ async def execute(conn,sql,**params): return await conn.execute(text(sql),params
 async def one(conn,sql,**params): return (await execute(conn,sql,**params)).mappings().one_or_none()
 async def rows(conn,sql,**params): return [dict(r) for r in (await execute(conn,sql,**params)).mappings()]
 
+async def settings_tx(c):
+    return {r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings')}
+
+async def retry_task(c,row,s):
+    due=now()+backoff_ms(row['attempts'],s['task_retry_base_ms'],s['task_retry_max_ms'])
+    await execute(c,"UPDATE tasks SET state='queued',lease=NULL,expires=NULL,available_at=:due WHERE id=:id",id=row['id'],due=due)
+    await execute(c,"INSERT INTO outbox(task_id,kind) VALUES (:id,'wake')",id=row['id'])
+
 class PGStore:
     def __init__(self,url):
         if not url.startswith('postgresql+asyncpg://'): raise ValueError('asyncpg URL required')
         self.engine=create_async_engine(url,pool_size=10,max_overflow=5,pool_pre_ping=True,hide_parameters=True)
     async def close(self): await self.engine.dispose()
-    async def credit(self,account,amount,key):
+    async def credit(self,account,amount,key,*,welcome=False):
         Store._account(account); Store._key(key)
         if type(amount) is not int or not 1<=amount<=100000: raise InvalidRequest('invalid test credit amount')
         async with self.engine.begin() as c:
             await execute(c,'INSERT INTO accounts(id) VALUES (:a) ON CONFLICT DO NOTHING',a=account)
             await execute(c,'SELECT id FROM accounts WHERE id=:a FOR UPDATE',a=account)
+            previous=await one(c,'SELECT id FROM ledger WHERE key=:k',k='credit:'+key)
+            if not previous and not welcome:
+                s=await settings_tx(c)
+                if not s['credit_min']<=amount<=s['credit_max']: raise InvalidRequest('test credit outside configured limits')
             return await self._entry(c,account,'credit:'+key,'test_credit',amount,0,'synthetic test credit')
     async def _entry(self,c,a,key,kind,av,held,reason):
         # Unique insert is the idempotency fence, rolled back with the balance mutation.
@@ -73,20 +86,22 @@ class PGStore:
                 row=await one(c,"INSERT INTO tasks(batch_id,position,fixture,price,state) VALUES (:b,:i,:f,:p,'queued') RETURNING id",b=b,i=i,f=f,p=p)
                 await execute(c,"INSERT INTO outbox(task_id,kind) VALUES (:id,'wake')",id=row['id'])
             return b
-    async def claim(self,seconds=30):
+    async def claim(self,seconds=None):
         async with self.engine.begin() as c:
             await execute(c,'SELECT pg_advisory_xact_lock(8102)')
             if (await one(c,"SELECT COALESCE(max(value),0) AS value FROM settings WHERE key IN ('paused','emergency')"))['value']: return None
-            ceiling=await one(c,"SELECT value FROM settings WHERE key='max_running'")
+            s=await settings_tx(c)
             running=await one(c,"SELECT count(*) n FROM tasks WHERE state='running'")
-            if running['n']>=ceiling['value']: return None
-            # At most one active fixture per account. Oldest dispatch first; deterministic tie-break.
+            if running['n']>=s['max_running']: return None
+            # Lowered retry ceiling also applies to previously queued retries.
+            exhausted=await rows(c,"SELECT t.*,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.state='queued' AND t.attempts>=:max FOR UPDATE OF t SKIP LOCKED",max=s['task_retry_attempts'])
+            for item in exhausted: await self._settle(c,item,Status.UNAVAILABLE,dead=True)
             row=await one(c,"""SELECT t.id,t.fixture,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id JOIN accounts a ON a.id=b.account_id
-              WHERE t.state='queued' AND NOT EXISTS (SELECT 1 FROM tasks x JOIN batches y ON y.id=x.batch_id WHERE y.account_id=b.account_id AND x.state='running')
-              ORDER BY a.last_dispatch,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED""")
+              WHERE t.state='queued' AND t.available_at<=:at AND (SELECT count(*) FROM tasks x JOIN batches y ON y.id=x.batch_id WHERE y.account_id=b.account_id AND x.state='running')<:cap
+              ORDER BY a.last_dispatch,t.id LIMIT 1 FOR UPDATE OF t SKIP LOCKED""",at=now(),cap=s['per_user_running'])
             if not row: return None
             lease=uuid.uuid4().hex
-            await execute(c,"UPDATE tasks SET state='running',lease=:l,expires=:e,attempts=attempts+1 WHERE id=:id",l=lease,e=now()+seconds*1000,id=row['id'])
+            await execute(c,"UPDATE tasks SET state='running',lease=:l,expires=:e,attempts=attempts+1 WHERE id=:id",l=lease,e=now()+(int(seconds*1000) if seconds is not None else s['task_timeout_ms']),id=row['id'])
             await execute(c,"UPDATE accounts SET last_dispatch=nextval('fixture_dispatch_seq') WHERE id=:a",a=row['account_id'])
             return Claim(row['id'],row['fixture'],lease)
     async def _settle(self,c,row,status,dead=False):
@@ -99,19 +114,18 @@ class PGStore:
         async with self.engine.begin() as c:
             row=await one(c,"""SELECT t.*,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.id=:id AND t.state='running' AND t.lease=:l AND t.expires>:t FOR UPDATE OF t""",id=claim.id,l=claim.lease,t=now())
             if not row: return False
-            if retry and row['attempts']<3:
-                await execute(c,"UPDATE tasks SET state='queued',lease=NULL,expires=NULL WHERE id=:id",id=claim.id)
-                await execute(c,"INSERT INTO outbox(task_id,kind) VALUES (:id,'wake')",id=claim.id)
+            s=await settings_tx(c)
+            if retry and row['attempts']<s['task_retry_attempts']:
+                await retry_task(c,row,s)
             else: await self._settle(c,row,Status.UNAVAILABLE if retry else status,dead=retry)
             return True
     async def recover(self):
         async with self.engine.begin() as c:
             expired=await rows(c,"SELECT t.*,b.account_id FROM tasks t JOIN batches b ON b.id=t.batch_id WHERE t.state='running' AND t.expires<=:t FOR UPDATE OF t SKIP LOCKED",t=now())
+            s=await settings_tx(c)
             for row in expired:
-                if row['attempts']>=3: await self._settle(c,row,Status.UNAVAILABLE,dead=True)
-                else:
-                    await execute(c,"UPDATE tasks SET state='queued',lease=NULL,expires=NULL WHERE id=:id",id=row['id'])
-                    await execute(c,"INSERT INTO outbox(task_id,kind) VALUES (:id,'wake')",id=row['id'])
+                if row['attempts']>=s['task_retry_attempts']: await self._settle(c,row,Status.UNAVAILABLE,dead=True)
+                else: await retry_task(c,row,s)
             return len(expired)
     async def report(self,a,b):
         Store._account(a)

@@ -52,7 +52,8 @@ class Worker:
         if claim is None:
             await self.streams.ack(event); return False
         try:
-            async with asyncio.timeout(2): result=await self.provider.check(claim.fixture,CheckContext(claim.id))
+            policy=await self.store.settings()
+            async with asyncio.timeout(policy['provider_timeout_ms']/1000): result=await self.provider.check(claim.fixture,CheckContext(claim.id))
         except Exception:
             self.errors+=1; self.failures+=1
             await self.store.finish(claim,retry=True)

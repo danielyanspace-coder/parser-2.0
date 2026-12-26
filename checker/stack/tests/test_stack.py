@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from sqlalchemy.engine import make_url
 from redis.asyncio import Redis
 from checker.stack.db import PGStore,execute
+from checker.stack.tests.settings_fixture import reset_runtime_settings
 from checker.stack.streams import Streams,Worker
 from checker.stack.settings import Controls
 from checker.core import InsufficientCredits,InvalidRequest
@@ -27,7 +28,7 @@ class StackTests(unittest.IsolatedAsyncioTestCase):
         self.controls=Controls(self.redis,self.streams.prefix)
         async with self.store.engine.begin() as c:
             await execute(c,'TRUNCATE outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE')
-            await execute(c,"UPDATE settings SET value=CASE key WHEN 'price' THEN 20 WHEN 'max_batch' THEN 5 WHEN 'max_running' THEN 2 ELSE 0 END")
+            await reset_runtime_settings(c)
         self.addAsyncCleanup(self.cleanup)
     async def cleanup(self):
         keys=[key async for key in self.redis.scan_iter(match=self.streams.prefix+':*')]
@@ -48,7 +49,10 @@ class StackTests(unittest.IsolatedAsyncioTestCase):
     async def test_retry_dead_and_release(self):
         await self.seed(); b=await self.store.submit('test-a','b',['fixture-alpha']); w=Worker(self.store,self.streams,'mock')
         w.provider.check=AsyncMock(side_effect=RuntimeError('test fault'))
-        for _ in range(3): self.assertTrue(await w.step())
+        for _ in range(3):
+            self.assertTrue(await w.step())
+            async with self.store.engine.begin() as c:
+                await execute(c,"UPDATE tasks SET available_at=0 WHERE state='queued'")
         await self.streams.publish(self.store); self.assertEqual((await self.streams.metrics())['dead'],1)
         self.assertEqual((await self.store.report('test-a',b))['tasks'][0]['result'],'UNAVAILABLE'); self.assertEqual(await self.store.balance('test-a'),{'available':100,'held':0}); self.assertEqual(w.errors,3); self.assertGreater(w.open_until,time.monotonic())
     async def test_crash_reclaim_and_restart(self):
@@ -60,6 +64,8 @@ class StackTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.store.balance('test-a'))['held'],20)
         await asyncio.sleep(1.05); await self.store.close(); self.store=PGStore(URL)
         self.assertEqual(await self.store.recover(),1)
+        async with self.store.engine.begin() as c:
+            await execute(c,"UPDATE tasks SET available_at=0 WHERE state='queued'")
         # Reclaim abandoned Redis group event, then complete recovered PG work.
         reclaimed=await self.streams.receive('replacement',idle_ms=1); self.assertEqual(reclaimed,event); await self.streams.ack(reclaimed)
         self.assertTrue(await Worker(self.store,self.streams,'mock').step())

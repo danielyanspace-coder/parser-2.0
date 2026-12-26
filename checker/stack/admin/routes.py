@@ -3,7 +3,8 @@ from pydantic import BaseModel,Field,ConfigDict
 from datetime import datetime,timezone
 import csv,io,re
 from ...core import InvalidRequest,InsufficientCredits,Conflict,Store
-from ..db import execute,one,rows,now
+from ..db import execute,one,rows,now,settings_tx
+from ..policies import validate_settings, ALERT_CODES
 from .auth import COOKIE,TTL,audit,ip
 from ..privacy import clean_reason
 
@@ -30,6 +31,19 @@ class SettingsPatch(Strict):
     maintenance:bool|None=None
     max_batch:int|None=Field(default=None,ge=1,le=5)
     max_running:int|None=Field(default=None,ge=1,le=2)
+    credit_min:int|None=Field(default=None,ge=1,le=100000)
+    credit_max:int|None=Field(default=None,ge=1,le=100000)
+    per_user_running:int|None=Field(default=None,ge=1,le=2)
+    provider_timeout_ms:int|None=Field(default=None,ge=100,le=30000)
+    task_timeout_ms:int|None=Field(default=None,ge=1000,le=120000)
+    captcha_timeout_ms:int|None=Field(default=None,ge=100,le=60000)
+    task_retry_attempts:int|None=Field(default=None,ge=1,le=5)
+    task_retry_base_ms:int|None=Field(default=None,ge=100,le=30000)
+    task_retry_max_ms:int|None=Field(default=None,ge=100,le=120000)
+    notify_retry_attempts:int|None=Field(default=None,ge=1,le=10)
+    notify_retry_base_ms:int|None=Field(default=None,ge=1000,le=60000)
+    notify_retry_max_ms:int|None=Field(default=None,ge=1000,le=3600000)
+    notification_types:dict[str,bool]|None=None
     reason:str=Field(min_length=3,max_length=240)
 class Adjustment(Strict):
     units:int=Field(ge=-100,le=100)
@@ -106,6 +120,11 @@ async def adjust(account:str,data:Adjustment,request:Request):
     try:
         async with a.store.engine.begin() as c:
             if not await one(c,'SELECT id FROM accounts WHERE id=:a FOR UPDATE',a=account): raise HTTPException(404,'fixture account not found')
+            prior=await one(c,'SELECT id FROM ledger WHERE key=:key',key='admin-adjust:'+data.request_key)
+            if data.units>0 and not prior:
+                policy=await settings_tx(c)
+                if not policy['credit_min']<=data.units<=policy['credit_max']:
+                    raise HTTPException(422,'test credit outside configured limits')
             changed=await a.store._entry(c,account,'admin-adjust:'+data.request_key,'admin_adjust',data.units,0,why)
             await audit(c,s['name'],s['role'],'test_adjust',f'{account}:{data.units:+d}',why,ip(request),'ok' if changed else 'duplicate')
     except (Conflict,InsufficientCredits): raise HTTPException(409,'conflict or insufficient test credits') from None
@@ -113,20 +132,27 @@ async def adjust(account:str,data:Adjustment,request:Request):
 
 @router.get('/settings')
 async def settings(request:Request):
-    a=auth(request); await a.session(request); return await a.store.settings()
+    a=auth(request); await a.session(request); return await request.app.state.controls.cached_settings(a.store)
 @router.patch('/settings')
 async def patch_settings(data:SettingsPatch,request:Request):
     a=auth(request); s=await a.session(request,'admin',write=True); why=require_reason(data.reason)
-    changes=data.model_dump(exclude={'reason'},exclude_none=True)
+    changes=data.model_dump(exclude={'reason','notification_types'},exclude_none=True)
+    if data.notification_types is not None:
+        if not set(data.notification_types)<=set(ALERT_CODES): raise HTTPException(422,'unknown notification type')
+        changes.update({'notify_'+key:int(value) for key,value in data.notification_types.items()})
     if not changes: raise HTTPException(422,'no settings changed')
     async with a.store.engine.begin() as c:
         await execute(c,'SELECT pg_advisory_xact_lock(8101)')
         await execute(c,'SELECT pg_advisory_xact_lock(8102)')
         previous={r['key']:r['value'] for r in await rows(c,'SELECT key,value FROM settings ORDER BY key FOR UPDATE')}
+        combined={**previous,**{key:int(value) for key,value in changes.items()}}
+        try: validate_settings(combined)
+        except ValueError as exc: raise HTTPException(422,str(exc)) from None
         for key,value in changes.items():
+            if previous[key]==int(value): continue
             await execute(c,'UPDATE settings SET value=:v WHERE key=:key',v=int(value),key=key)
             await audit(c,s['name'],s['role'],'settings.change',f"{key}:{previous[key]}->{int(value)}",why,ip(request))
-    await a.redis.delete(request.app.state.controls.prefix+':settings'); return await a.store.settings()
+    await request.app.state.controls.invalidate(); return await a.store.settings()
 
 @router.get('/finance')
 async def finance(request:Request,kind:str=Query('',max_length=24),page:int=Query(0,ge=0,le=1000)):
@@ -160,7 +186,10 @@ async def captcha(request:Request):
 async def notifications(request:Request):
     a=auth(request); await a.session(request)
     from ..telemetry import LocalSink
-    return {'status':'local_only','items':await LocalSink(a.redis,request.app.state.streams.prefix).recent()}
+    from ..notifications import NotificationOutbox
+    prefix=request.app.state.streams.prefix
+    status=await a.redis.get(prefix+':notification_transport') or 'unknown'
+    return {'status':status,'items':await LocalSink(a.redis,prefix).recent(),'outbox':await NotificationOutbox(a.store).counts()}
 @router.get('/audit')
 async def audit_log(request:Request,page:int=Query(0,ge=0,le=1000)):
     a=auth(request); await a.session(request,'admin')
@@ -177,7 +206,12 @@ async def provider_test(data:Reason,request:Request):
     mode=os.getenv('CHECKER_MODE','stub')
     if mode not in ('stub','mock'): raise HTTPException(409,'only local fixture providers are supported')
     p=MockProvider() if mode=='mock' else StubProvider()
-    r=await p.check('fixture-alpha',CheckContext(0)); healthy=await p.healthcheck()
+    import asyncio
+    policy=await a.store.settings()
+    try:
+        async with asyncio.timeout(policy['provider_timeout_ms']/1000):
+            r=await p.check('fixture-alpha',CheckContext(0)); healthy=await p.healthcheck()
+    except TimeoutError: raise HTTPException(504,'fixture provider timeout') from None
     async with a.store.engine.begin() as c: await audit(c,s['name'],s['role'],'provider.fixture_test',mode,why,ip(request))
     return {'mode':mode,'status':r.status,'healthy':healthy,'duration_ms':r.duration_ms,'fixture_only':True}
 
@@ -187,7 +221,7 @@ async def emergency_stop(data:Reason,request:Request):
     async with a.store.engine.begin() as c:
         count=await a.store.emergency_stop_tx(c)
         await audit(c,s['name'],s['role'],'emergency.stop',f'released:{count}',why,ip(request))
-    await a.redis.delete(request.app.state.controls.prefix+':settings')
+    await request.app.state.controls.invalidate()
     return {'released_tasks':count,'paused':True,'emergency':True}
 
 @router.post('/settings/emergency-reset')
@@ -198,5 +232,5 @@ async def emergency_reset(data:Reason,request:Request):
         await execute(c,'SELECT pg_advisory_xact_lock(8102)')
         await execute(c,"UPDATE settings SET value=CASE WHEN key='emergency' THEN 0 ELSE 1 END WHERE key IN ('paused','emergency')")
         await audit(c,s['name'],s['role'],'emergency.reset','remains paused',why,ip(request))
-    await a.redis.delete(request.app.state.controls.prefix+':settings')
+    await request.app.state.controls.invalidate()
     return {'paused':True,'emergency':False}

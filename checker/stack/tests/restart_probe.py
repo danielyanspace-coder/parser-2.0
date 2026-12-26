@@ -24,6 +24,7 @@ async def main(mode):
             print('RESTART_PREPARE hold=20 pending=1',flush=True)
         else:
             recovered=await store.recover(); assert recovered==1,recovered
+            await asyncio.sleep(1.05)  # default task retry backoff
             history=await store.history('test-restartprobe'); batch=history['items'][0]['id']
             assert await Worker(store,stream,'mock').step()
             assert (await store.report('test-restartprobe',batch))['complete']==1

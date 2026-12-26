@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock,Mock,patch
 from cryptography.fernet import Fernet
 from redis.asyncio import Redis
 from checker.stack.db import PGStore,execute,one
+from checker.stack.tests.settings_fixture import reset_runtime_settings
 from checker.stack.streams import Streams
 from checker.stack.privacy import clean_reason,audit_peer
 from checker.stack.admin.auth import audit
@@ -46,7 +47,7 @@ class SafetyIntegration(unittest.IsolatedAsyncioTestCase):
         await self.streams.setup()
         async with self.store.engine.begin() as c:
             await execute(c,'TRUNCATE admin_audit,outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE')
-            await execute(c,"UPDATE settings SET value=CASE key WHEN 'price' THEN 20 WHEN 'max_batch' THEN 5 WHEN 'max_running' THEN 2 ELSE 0 END")
+            await reset_runtime_settings(c)
         self.addAsyncCleanup(self.cleanup)
     async def cleanup(self):
         keys=[key async for key in self.redis.scan_iter(match=self.streams.prefix+':*')]

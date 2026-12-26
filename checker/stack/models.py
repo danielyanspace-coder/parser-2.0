@@ -42,3 +42,18 @@ admin_audit=Table('admin_audit',metadata,Column('id',BigInteger,primary_key=True
     Column('role',String(16),nullable=False),Column('action',String(48),nullable=False),Column('target',String(128),nullable=False),
     Column('reason',String(240),nullable=False),Column('ip',String(64),nullable=False),Column('outcome',String(24),nullable=False),Column('created',BigInteger,nullable=False))
 admin_audit.append_column(Column('ip_ciphertext',Text,nullable=True))
+
+tasks.append_column(Column('available_at',BigInteger,nullable=False,server_default='0'))
+notification_outbox=Table('notification_outbox',metadata,
+    Column('id',BigInteger,primary_key=True,autoincrement=True),
+    Column('dedupe_key',String(100),nullable=False,unique=True),
+    Column('code',String(32),nullable=False),Column('severity',String(16),nullable=False),
+    Column('message',Text,nullable=False),Column('state',String(16),nullable=False),
+    Column('attempts',Integer,nullable=False,server_default='0'),
+    Column('available_at',BigInteger,nullable=False),Column('lease',String(32)),
+    Column('lease_until',BigInteger),Column('created',BigInteger,nullable=False),
+    Column('finished',BigInteger),Column('last_error',String(32)),
+    CheckConstraint("state IN ('pending','sending','sent','dead','local','suppressed')",name='notification_state'),
+    CheckConstraint("(state='sending') = (lease IS NOT NULL AND lease_until IS NOT NULL)",name='notification_lease'),
+    CheckConstraint('attempts>=0',name='notification_attempts'))
+Index('notification_ready',notification_outbox.c.state,notification_outbox.c.available_at,notification_outbox.c.id)

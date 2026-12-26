@@ -4,6 +4,7 @@ import httpx
 from redis.asyncio import Redis
 from checker.stack.api import app
 from checker.stack.db import PGStore,execute
+from checker.stack.tests.settings_fixture import reset_runtime_settings
 from checker.stack.settings import Controls
 from checker.stack.streams import Streams
 from checker.stack.admin.auth import Auth,AdminConfig,User,password_hash,verify_password,totp_code
@@ -27,7 +28,7 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.controls=Controls(self.redis,self.streams.prefix)
         self.users={role:User(role,role,self.ph,base64.b32encode(secrets.token_bytes(20)).decode()) for role in ('viewer','admin','superadmin')}
         async with self.store.engine.begin() as c:
-            await execute(c,'TRUNCATE admin_audit,outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE'); await execute(c,"UPDATE settings SET value=CASE key WHEN 'price' THEN 20 WHEN 'max_batch' THEN 5 WHEN 'max_running' THEN 2 ELSE 0 END")
+            await execute(c,'TRUNCATE admin_audit,outbox,ledger,tasks,batches,accounts RESTART IDENTITY CASCADE'); await reset_runtime_settings(c)
         app.state.store=self.store; app.state.redis=self.redis; app.state.streams=self.streams; app.state.controls=self.controls; app.state.admin=Auth(self.store,self.redis,AdminConfig(self.users,'http://testserver',False))
         self.client=httpx.AsyncClient(transport=httpx.ASGITransport(app=app),base_url='http://testserver')
         self.addAsyncCleanup(self.cleanup)
@@ -147,3 +148,56 @@ class AdminTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual((await self.client.patch(path,json={'max_running':3,'reason':'invalid limit'},headers=headers)).status_code,422)
         records=(await self.client.get('/admin/api/audit')).json()['items']
         self.assertTrue(any(x['action']=='settings.change' and x['target']=='max_batch:5->1' for x in records))
+
+    async def test_runtime_settings_audit_hot_reload_and_validation(self):
+        from checker.stack.db import one, now
+        from checker.core import InvalidRequest
+        from checker.providers import Status
+        from checker.stack.streams import Worker
+        from unittest.mock import AsyncMock
+        await self.store.credit('test-policy',100,'seed')
+        a=await self.login('admin'); headers={'x-csrf-token':a['csrf']}
+        await self.controls.cached_settings(self.store)
+        payload={'credit_min':10,'credit_max':60,'per_user_running':2,'provider_timeout_ms':100,
+                 'task_timeout_ms':1500,'captcha_timeout_ms':1200,'task_retry_attempts':2,
+                 'task_retry_base_ms':200,'task_retry_max_ms':500,'notify_retry_attempts':2,
+                 'notify_retry_base_ms':1000,'notify_retry_max_ms':3000,
+                 'notification_types':{'worker_missing':False},'reason':'QA policy update'}
+        r=await self.client.patch('/admin/api/settings',json=payload,headers=headers)
+        self.assertEqual(r.status_code,200,r.text)
+        self.assertEqual((await self.controls.cached_settings(self.store))['credit_min'],10)
+        self.assertEqual(r.json()['notify_worker_missing'],0)
+        for bad in ({'credit_min':61},{'provider_timeout_ms':2000},{'task_retry_base_ms':600},{'notification_types':{'unknown':True}}):
+            r=await self.client.patch('/admin/api/settings',json={**bad,'reason':'invalid policy'},headers=headers)
+            self.assertEqual(r.status_code,422,r.text)
+        with self.assertRaises(InvalidRequest): await self.store.credit('test-other',61,'large')
+        with self.assertRaises(InvalidRequest): await self.store.credit('test-other',9,'small')
+        await self.store.credit('test-other',20,'valid')
+        batch=await self.store.submit('test-policy','twice',['fixture-alpha','fixture-beta'])
+        x=await self.store.claim(); y=await self.store.claim()
+        self.assertIsNotNone(x); self.assertIsNotNone(y); self.assertIsNone(await self.store.claim())
+        async with self.store.engine.connect() as c:
+            expires=(await one(c,'SELECT expires FROM tasks WHERE id=:id',id=x.id))['expires']
+            self.assertLessEqual(expires-now(),1500)
+        await self.store.finish(x,Status.OK); await self.store.finish(y,Status.OK)
+        await self.store.submit('test-other','retry',['fixture-alpha'])
+        worker=Worker(self.store,self.streams,'mock')
+        async def slow(*args):
+            await asyncio.sleep(.5)
+        worker.provider.check=AsyncMock(side_effect=slow)
+        self.assertTrue(await worker.step())
+        async with self.store.engine.connect() as c:
+            task=await one(c,"SELECT state,available_at,attempts FROM tasks WHERE state='queued'")
+            self.assertEqual(task['attempts'],1); self.assertGreater(task['available_at'],now())
+        self.assertIsNone(await self.store.claim())
+        async with self.store.engine.begin() as c:
+            await execute(c,"UPDATE tasks SET available_at=0 WHERE state='queued'")
+        self.assertTrue(await worker.step())
+        async with self.store.engine.connect() as c:
+            task=await one(c,"SELECT result,attempts FROM tasks WHERE result='UNAVAILABLE'")
+            self.assertEqual(task['attempts'],2)
+        entries=(await self.client.get('/admin/api/audit')).json()['items']
+        targets={entry['target'] for entry in entries if entry['action']=='settings.change'}
+        self.assertIn('credit_min:1->10',targets); self.assertIn('notify_worker_missing:1->0',targets)
+        self.assertIn('task_retry_attempts:3->2',targets)
+        self.assertTrue(all(entry['actor']=='admin' for entry in entries if entry['action']=='settings.change'))

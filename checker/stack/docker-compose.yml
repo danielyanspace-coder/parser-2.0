@@ -87,6 +87,8 @@ services:
     environment:
       <<: *env
       CHECKER_RETENTION_DAYS: ${CHECKER_RETENTION_DAYS:-90}
+      TELEGRAM_ADMIN_BOT_TOKEN: ${TELEGRAM_ADMIN_BOT_TOKEN:-}
+      TELEGRAM_ADMIN_CHAT_ID: ${TELEGRAM_ADMIN_CHAT_ID:-}
     depends_on: *ready
     command: [python, -m, checker.stack.runtime, monitor]
     healthcheck:
